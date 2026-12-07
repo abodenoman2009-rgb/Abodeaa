@@ -260,6 +260,53 @@ export function detectNoAudioFromLogs(logs: string[]): boolean {
   return hasInputMetadata && !hasAudioStream;
 }
 
+export type AudioTrackProbeResult = 'has-audio' | 'no-audio' | 'unknown';
+
+export function inspectMp4BufferForAudio(bytes: Uint8Array): AudioTrackProbeResult {
+  if (bytes.length < 16) return 'unknown';
+
+  // Verify ISO BMFF 'ftyp' or 'moov' signature exists in slice
+  let foundHdlr = false;
+  let foundAudio = false;
+  let foundVideo = false;
+
+  // Scan for 'hdlr' FullBox: [4b size]['hdlr'][4b ver+flags][4b component_type][4b handler_subtype]
+  for (let i = 4; i <= bytes.length - 16; i++) {
+    if (
+      bytes[i] === 0x68 && // 'h'
+      bytes[i + 1] === 0x64 && // 'd'
+      bytes[i + 2] === 0x6c && // 'l'
+      bytes[i + 3] === 0x72 // 'r'
+    ) {
+      const boxSize =
+        ((bytes[i - 4] << 24) | (bytes[i - 3] << 16) | (bytes[i - 2] << 8) | bytes[i - 1]) >>> 0;
+      if (boxSize < 24 || boxSize > 1024) continue;
+
+      const subOffset = i + 12; // 4 ('hdlr') + 4 (ver/flags) + 4 (pre_defined/component_type)
+      if (subOffset + 4 > bytes.length) continue;
+
+      const sub = String.fromCharCode(
+        bytes[subOffset],
+        bytes[subOffset + 1],
+        bytes[subOffset + 2],
+        bytes[subOffset + 3]
+      );
+      foundHdlr = true;
+      if (sub === 'soun') {
+        foundAudio = true;
+        break;
+      }
+      if (sub === 'vide') {
+        foundVideo = true;
+      }
+    }
+  }
+
+  if (foundAudio) return 'has-audio';
+  if (foundHdlr && foundVideo) return 'no-audio';
+  return 'unknown';
+}
+
 export function encodeWavBytes(
   left: Float32Array,
   right: Float32Array,

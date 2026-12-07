@@ -1,9 +1,11 @@
 import { FFmpeg, FFFSType } from '@ffmpeg/ffmpeg';
-import { fetchFile, toBlobURL } from '@ffmpeg/util';
+import { fetchFile } from '@ffmpeg/util';
 import {
   buildExtractedAudioName,
   detectNoAudioFromLogs,
   encodeWavBytes,
+  inspectMp4BufferForAudio,
+  type AudioTrackProbeResult,
 } from './audioPresets';
 
 export type VideoExtractionErrorCode =
@@ -21,10 +23,31 @@ export class VideoExtractionError extends Error {
   }
 }
 
+const WASM_CHUNK_COUNT = 4;
+const NATIVE_FAST_PATH_MAX_BYTES = 120 * 1024 * 1024;
+const NATIVE_EXTS = new Set(['mp4', 'mov', 'm4v', 'webm', 'ogv', 'ogg']);
+
 let ffmpegInstance: FFmpeg | null = null;
 let ffmpegLoadPromise: Promise<FFmpeg> | null = null;
-let coreBlobUrl: string | null = null;
 let wasmBlobUrl: string | null = null;
+
+async function buildChunkedWasmBlobUrl(): Promise<string> {
+  if (wasmBlobUrl) return wasmBlobUrl;
+
+  const chunkBuffers = await Promise.all(
+    Array.from({ length: WASM_CHUNK_COUNT }, async (_, index) => {
+      const response = await fetch(`/ffmpeg/ffmpeg-core.wasm.${index}`);
+      if (!response.ok) {
+        throw new Error(`Failed to fetch wasm chunk ${index}: ${response.status}`);
+      }
+      return response.arrayBuffer();
+    })
+  );
+
+  const combinedBlob = new Blob(chunkBuffers, { type: 'application/wasm' });
+  wasmBlobUrl = URL.createObjectURL(combinedBlob);
+  return wasmBlobUrl;
+}
 
 async function ensureFFmpeg(
   onProgress?: (pct: number, message: string) => void
@@ -39,17 +62,12 @@ async function ensureFFmpeg(
   ffmpegLoadPromise = (async () => {
     onProgress?.(12, 'جارٍ تهيئة محرك استخراج الصوت...');
     const ffmpeg = new FFmpeg();
-
-    if (!coreBlobUrl) {
-      coreBlobUrl = await toBlobURL('/ffmpeg/ffmpeg-core.js', 'text/javascript');
-    }
-    if (!wasmBlobUrl) {
-      wasmBlobUrl = await toBlobURL('/ffmpeg/ffmpeg-core.wasm', 'application/wasm');
-    }
+    const coreURL = `${window.location.origin}/ffmpeg/ffmpeg-core.js`;
+    const wasmURL = await buildChunkedWasmBlobUrl();
 
     await ffmpeg.load({
-      coreURL: coreBlobUrl,
-      wasmURL: wasmBlobUrl,
+      coreURL,
+      wasmURL,
     });
 
     ffmpegInstance = ffmpeg;
@@ -65,11 +83,35 @@ async function ensureFFmpeg(
   }
 }
 
+async function probeVideoFileAudio(file: File): Promise<AudioTrackProbeResult> {
+  const ext = (file.name.split('.').pop() || '').toLowerCase();
+  const isIsoBmff =
+    file.type.includes('mp4') ||
+    file.type.includes('quicktime') ||
+    ext === 'mp4' ||
+    ext === 'mov' ||
+    ext === 'm4v';
+
+  if (!isIsoBmff) return 'unknown';
+
+  const sliceLimit = 4 * 1024 * 1024;
+  if (file.size <= sliceLimit * 2) {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    return inspectMp4BufferForAudio(bytes);
+  }
+
+  const head = new Uint8Array(await file.slice(0, sliceLimit).arrayBuffer());
+  const headProbe = inspectMp4BufferForAudio(head);
+  if (headProbe !== 'unknown') return headProbe;
+
+  const tail = new Uint8Array(await file.slice(Math.max(0, file.size - sliceLimit)).arrayBuffer());
+  return inspectMp4BufferForAudio(tail);
+}
+
 async function decodeWithBrowserFallback(
   file: File,
   ctx: AudioContext
 ): Promise<AudioBuffer> {
-  // Avoid OOM on very large videos during fallback
   const maxFallbackBytes = 150 * 1024 * 1024;
   if (file.size > maxFallbackBytes) {
     throw new VideoExtractionError(
@@ -89,11 +131,40 @@ export async function extractAudioFromVideo(
   const extractedName = buildExtractedAudioName(file.name);
   onProgress(5, 'جارٍ فحص الفيديو...');
 
+  const extMatch = file.name.match(/\.([a-z0-9]+)$/i);
+  const ext = extMatch ? extMatch[1].toLowerCase() : 'mp4';
+
+  // Fast probe for MP4/MOV silent videos before loading WASM or decoding
+  try {
+    const probe = await probeVideoFileAudio(file);
+    if (probe === 'no-audio') {
+      throw new VideoExtractionError(
+        'NO_AUDIO_TRACK',
+        'هذا الفيديو لا يحتوي على مسار صوتي.'
+      );
+    }
+  } catch (err) {
+    if (err instanceof VideoExtractionError) throw err;
+  }
+
+  // Fast Native Path for standard phone videos (MP4/MOV/WebM <= 120MB)
+  if (file.size <= NATIVE_FAST_PATH_MAX_BYTES && NATIVE_EXTS.has(ext)) {
+    try {
+      onProgress(35, 'جارٍ استخراج الصوت من الفيديو...');
+      const ab = await file.arrayBuffer();
+      onProgress(70, 'جارٍ تجهيز الموجة الصوتية...');
+      const audioBuffer = await ctx.decodeAudioData(ab);
+      onProgress(100, 'تم استخراج الصوت بنجاح');
+      return { audioBuffer, extractedName };
+    } catch {
+      // Fall through to FFmpeg WASM for codecs/containers browser couldn't decode natively
+    }
+  }
+
   let ffmpeg: FFmpeg;
   try {
     ffmpeg = await ensureFFmpeg(onProgress);
   } catch {
-    // Fallback to native browser decoding if WASM fails to load
     onProgress(45, 'جارٍ استخراج الصوت من الفيديو...');
     try {
       const audioBuffer = await decodeWithBrowserFallback(file, ctx);
@@ -108,8 +179,6 @@ export async function extractAudioFromVideo(
     }
   }
 
-  const extMatch = file.name.match(/\.([a-z0-9]+)$/i);
-  const ext = extMatch ? extMatch[1].toLowerCase() : 'mp4';
   const safeInputName = `source_video.${ext}`;
   const mountDir = `/work_in_${Date.now()}`;
   const outName = `extracted_${Date.now()}.wav`;
@@ -146,7 +215,6 @@ export async function extractAudioFromVideo(
 
     let inputPath = `${mountDir}/${safeInputName}`;
     if (!usedMount) {
-      // Fallback: write to MEMFS if WORKERFS is unavailable
       if (file.size > 250 * 1024 * 1024) {
         throw new VideoExtractionError(
           'MEMORY_LIMIT',
@@ -160,8 +228,6 @@ export async function extractAudioFromVideo(
 
     onProgress(28, 'جارٍ استخراج الصوت من الفيديو...');
 
-    // -vn -sn -dn skips video/subtitles for speed & memory safety;
-    // -acodec pcm_s16le preserves original sample rate and channels cleanly.
     const exitCode = await ffmpeg.exec([
       '-vn',
       '-sn',
@@ -184,7 +250,6 @@ export async function extractAudioFromVideo(
           'هذا الفيديو لا يحتوي على مسار صوتي.'
         );
       }
-      // Try browser fallback for containers FFmpeg WASM couldn't decode directly
       try {
         onProgress(70, 'جارٍ تجربة فك الترميز المباشر...');
         const audioBuffer = await decodeWithBrowserFallback(file, ctx);
@@ -208,7 +273,6 @@ export async function extractAudioFromVideo(
       );
     }
 
-    // Copy into standalone ArrayBuffer so WASM heap can be freed immediately
     const wavBuffer = fileData.buffer.slice(
       fileData.byteOffset,
       fileData.byteOffset + fileData.byteLength

@@ -13,6 +13,7 @@ import {
   encodeWavBytes,
   formatParamValue,
   formatTime,
+  inspectMp4BufferForAudio,
   isVideoFile,
 } from './audioPresets';
 
@@ -136,4 +137,23 @@ test('detectNoAudioFromLogs accurately identifies video-only streams', () => {
     ]),
     false
   );
+});
+
+test('inspectMp4BufferForAudio detects soun vs vide-only hdlr boxes', () => {
+  const makeHdlr = (subtype: string) => {
+    const buf = new Uint8Array(32);
+    buf[3] = 32; // box size = 32
+    buf[4] = 0x68; buf[5] = 0x64; buf[6] = 0x6c; buf[7] = 0x72; // 'hdlr'
+    for (let i = 0; i < 4; i++) buf[16 + i] = subtype.charCodeAt(i);
+    return buf;
+  };
+
+  assert.equal(inspectMp4BufferForAudio(makeHdlr('vide')), 'no-audio');
+  assert.equal(inspectMp4BufferForAudio(makeHdlr('soun')), 'has-audio');
+
+  const both = new Uint8Array(64);
+  both.set(makeHdlr('vide'), 0);
+  both.set(makeHdlr('soun'), 32);
+  assert.equal(inspectMp4BufferForAudio(both), 'has-audio');
+  assert.equal(inspectMp4BufferForAudio(new Uint8Array([1, 2, 3, 4])), 'unknown');
 });
