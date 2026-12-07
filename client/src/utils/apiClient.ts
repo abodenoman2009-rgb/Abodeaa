@@ -1,4 +1,4 @@
-import type { EffectSettings, ExportFormat, Mp3Bitrate } from '@shared/settings';
+import type { ExportFormat, StudioJobPayload } from '@shared/effects';
 
 export interface ServerLimits {
   maxDurationSeconds: number;
@@ -37,17 +37,13 @@ export async function fetchServerHealth(): Promise<HealthResponse> {
 export function uploadJobWithProgress(
   file: File | Blob,
   fileName: string,
-  options: {
-    format: ExportFormat;
-    mp3Bitrate: Mp3Bitrate;
-    settings: EffectSettings;
-  },
+  payload: StudioJobPayload,
   onUploadProgress: (pct: number) => void
 ): Promise<{ jobId: string; status: string; progress: number }> {
   return new Promise((resolve, reject) => {
     const formData = new FormData();
     formData.append('file', file, fileName);
-    formData.append('payload', JSON.stringify(options));
+    formData.append('payload', JSON.stringify(payload));
 
     const xhr = new XMLHttpRequest();
     xhr.open('POST', '/api/jobs');

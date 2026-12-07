@@ -1,13 +1,25 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_EFFECT_SETTINGS, cloneEffectSettings } from '../../shared/settings';
+import { EFFECTS, TOOLS, getDefaultParamsFor, type StudioJobPayload } from '../../shared/effects';
 import { buildAtempoChain, buildFfmpegAudioGraph } from './filterBuilder';
 
-describe('buildFfmpegAudioGraph', () => {
-  it('skips all inactive effect filters on default settings', () => {
-    const s = cloneEffectSettings(DEFAULT_EFFECT_SETTINGS);
-    s.trim = { start: 0, end: 20 };
+function makeBasePayload(overrides: Partial<StudioJobPayload> = {}): StudioJobPayload {
+  return {
+    format: 'mp3',
+    mp3Bitrate: 192,
+    trim: { start: 0, end: 20 },
+    fadeIn: 0,
+    fadeOut: 0,
+    activeFilterId: 'original',
+    filterParams: {},
+    activeTools: [],
+    ...overrides,
+  };
+}
+
+describe('buildFfmpegAudioGraph (effects + stackable tools)', () => {
+  it('emits only baseline aformat when original filter & no tools/trim/fades are active', () => {
     const result = buildFfmpegAudioGraph({
-      settings: s,
+      payload: makeBasePayload(),
       sampleRate: 44100,
       inputDuration: 20,
       supportsRubberband: true,
@@ -19,29 +31,27 @@ describe('buildFfmpegAudioGraph', () => {
     expect(result.hasAudioTail).toBe(false);
   });
 
-  it('emits filters in exact 10-step order and adds apad tail for echo/reverb', () => {
-    const s = cloneEffectSettings(DEFAULT_EFFECT_SETTINGS);
-    s.trim = { start: 2, end: 15 };
-    s.denoise = 0.5;
-    s.clean = true;
-    s.eq = [4, 2, 0, -2, 3];
-    s.speed = 1.25;
-    s.pitchSemitones = 3;
-    s.drive = 0.4;
-    s.lowpass = 6000;
-    s.chorus = 0.5;
-    s.flanger = 0.4;
-    s.tremolo = { depth: 0.6, rate: 4 };
-    s.echo = { mix: 0.5, delay: 0.3, feedback: 0.4 };
-    s.reverb = 0.6;
-    s.pan = -0.3;
-    s.fadeIn = 0.5;
-    s.fadeOut = 0.8;
-    s.volume = 1.2;
-    s.normalize = true;
+  it('orders pre-tools -> main filter -> post-tools -> fades -> apad -> volume/normalize', () => {
+    const echoDef = EFFECTS.find((e) => e.id === 'mic-echo')!;
+    const payload = makeBasePayload({
+      trim: { start: 2, end: 15 },
+      fadeIn: 0.5,
+      fadeOut: 0.8,
+      activeFilterId: echoDef.id,
+      filterParams: getDefaultParamsFor(echoDef),
+      activeTools: [
+        { id: 'tool-denoise', params: { amount: 0.5 } },
+        { id: 'tool-clean', params: { strength: 0.7 } },
+        { id: 'tool-eq', params: { b60: 4, b230: 2, b910: 0, b3600: -2, b14000: 3 } },
+        { id: 'tool-speed-pitch', params: { speed: 1.25, pitch: 3 } },
+        { id: 'tool-pan', params: { pan: -0.3 } },
+        { id: 'tool-volume', params: { volume: 1.2 } },
+        { id: 'tool-normalize', params: { target: 0.8 } },
+      ],
+    });
 
     const result = buildFfmpegAudioGraph({
-      settings: s,
+      payload,
       sampleRate: 44100,
       inputDuration: 20,
       supportsRubberband: true,
@@ -55,22 +65,16 @@ describe('buildFfmpegAudioGraph', () => {
       'afftdn=',
       'highpass=f=90',
       'acompressor=',
-      'bass=g=4.00',
+      'aecho=',
+      'bass=g=4.0',
       'equalizer=f=230',
-      'treble=g=3.00',
+      'treble=g=3.0',
       'asetrate=55125',
       'rubberband=pitch=',
-      'asoftclip=',
-      'lowpass=f=6000',
-      'chorus=',
-      'flanger=',
-      'tremolo=',
-      'aecho=0.85:',
-      'aecho=0.8:',
-      'apad=pad_dur=2.5',
       'stereotools=balance_out=-0.300',
       'afade=t=in',
       'afade=t=out',
+      'apad=pad_dur=2.5',
       'volume=1.200',
       'loudnorm=',
     ];
@@ -78,7 +82,7 @@ describe('buildFfmpegAudioGraph', () => {
     let lastPos = -1;
     for (const token of tokens) {
       const idx = af.indexOf(token);
-      expect(idx, `Missing token ${token} in ${af}`).toBeGreaterThan(lastPos);
+      expect(idx, `Missing or out-of-order token ${token} in ${af}`).toBeGreaterThan(lastPos);
       lastPos = idx;
     }
     expect(af).not.toContain('equalizer=f=910');
@@ -86,12 +90,13 @@ describe('buildFfmpegAudioGraph', () => {
   });
 
   it('falls back to asetrate + aresample + atempo when rubberband is unavailable', () => {
-    const s = cloneEffectSettings(DEFAULT_EFFECT_SETTINGS);
-    s.trim = { start: 0, end: 10 };
-    s.pitchSemitones = 7;
+    const payload = makeBasePayload({
+      trim: { start: 0, end: 10 },
+      activeTools: [{ id: 'tool-speed-pitch', params: { speed: 1, pitch: 7 } }],
+    });
 
     const result = buildFfmpegAudioGraph({
-      settings: s,
+      payload,
       sampleRate: 48000,
       inputDuration: 10,
       supportsRubberband: false,
@@ -109,13 +114,16 @@ describe('buildFfmpegAudioGraph', () => {
     expect(buildAtempoChain(3.0)).toEqual(['atempo=2.0', 'atempo=1.50000']);
   });
 
-  it('builds complex filter graph with aevalsrc + amultiply + amix when robot.mix > 0', () => {
-    const s = cloneEffectSettings(DEFAULT_EFFECT_SETTINGS);
-    s.trim = { start: 0, end: 10 };
-    s.robot = { mix: 0.75, freq: 85 };
+  it('builds complex filter graph with aevalsrc + amultiply + amix when robot filter is active', () => {
+    const robotDef = EFFECTS.find((e) => e.id === 'robot')!;
+    const payload = makeBasePayload({
+      trim: { start: 0, end: 10 },
+      activeFilterId: robotDef.id,
+      filterParams: { ...getDefaultParamsFor(robotDef), freq: 85, mix: 0.75 },
+    });
 
     const result = buildFfmpegAudioGraph({
-      settings: s,
+      payload,
       sampleRate: 44100,
       inputDuration: 10,
       supportsRubberband: true,
@@ -129,13 +137,32 @@ describe('buildFfmpegAudioGraph', () => {
     expect(result.filterComplex).toContain('[aout]');
   });
 
-  it('omits apad tail and atrim in -af when exporting video (-c:v copy)', () => {
-    const s = cloneEffectSettings(DEFAULT_EFFECT_SETTINGS);
-    s.trim = { start: 1, end: 10 };
-    s.echo = { mix: 0.5, delay: 0.3, feedback: 0.4 };
+  it('generates valid FFmpeg filters for every single filter effect and tool', () => {
+    for (const def of [...EFFECTS, ...TOOLS]) {
+      const payload =
+        def.kind === 'filter'
+          ? makeBasePayload({ activeFilterId: def.id, filterParams: getDefaultParamsFor(def) })
+          : makeBasePayload({ activeTools: [{ id: def.id, params: getDefaultParamsFor(def) }] });
+      const res = buildFfmpegAudioGraph({
+        payload,
+        sampleRate: 44100,
+        inputDuration: 12,
+        supportsRubberband: true,
+        isVideoOutput: false,
+      });
+      expect(res.simpleAf || res.filterComplex).toBeTruthy();
+      expect(res.simpleAf ?? res.filterComplex).not.toContain('aflanger');
+    }
+  });
 
+  it('omits apad tail and atrim in -af when exporting video (-c:v copy)', () => {
+    const echoDef = EFFECTS.find((e) => e.id === 'mic-echo')!;
     const result = buildFfmpegAudioGraph({
-      settings: s,
+      payload: makeBasePayload({
+        trim: { start: 1, end: 10 },
+        activeFilterId: echoDef.id,
+        filterParams: getDefaultParamsFor(echoDef),
+      }),
       sampleRate: 44100,
       inputDuration: 20,
       supportsRubberband: true,

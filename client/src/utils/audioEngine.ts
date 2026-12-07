@@ -1,229 +1,221 @@
-import type { EffectSettings } from '@shared/settings';
-import { EQ_BANDS, buildDistortionCurve } from './clientUtils';
+import {
+  EFFECTS,
+  TOOLS,
+  getDefaultParamsFor,
+  type WebAudioChainHandle,
+} from '@shared/effects';
+
+export interface StudioDspState {
+  activeFilterId: string;
+  filterParams: Record<string, number>;
+  activeToolIds: string[];
+  toolParamsById: Record<string, Record<string, number>>;
+}
+
+export interface PlaybackFactor {
+  speed: number;
+  pitchSemitones: number;
+}
 
 export interface AudioGraphHandle {
   input: GainNode;
   out: GainNode;
   fade: GainNode;
-  apply: (settings: EffectSettings, isComparingOriginal: boolean) => void;
+  apply: (state: StudioDspState, isComparingOriginal: boolean) => PlaybackFactor;
+  dispose: () => void;
 }
 
-function createImpulseResponse(ctx: BaseAudioContext): AudioBuffer {
-  const length = Math.floor(ctx.sampleRate * 2.4);
-  const buffer = ctx.createBuffer(2, length, ctx.sampleRate);
-  for (let ch = 0; ch < 2; ch++) {
-    const data = buffer.getChannelData(ch);
-    for (let i = 0; i < length; i++) {
-      data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / length, 2.6);
-    }
-  }
-  return buffer;
+const PRE_TOOL_ORDER = ['tool-denoise', 'tool-clean'];
+const MID_TOOL_ORDER = ['tool-eq', 'tool-speed-pitch', 'tool-pan'];
+const POST_TOOL_ORDER = ['tool-volume', 'tool-normalize'];
+const ALL_TOOL_ORDER = [...PRE_TOOL_ORDER, ...MID_TOOL_ORDER, ...POST_TOOL_ORDER];
+
+interface MountedSlot {
+  id: string;
+  kind: 'filter' | 'tool';
+  handle: WebAudioChainHandle;
 }
 
 export function createAudioGraph(ctx: BaseAudioContext): AudioGraphHandle {
-  const makeFilter = (type: BiquadFilterType, freq: number): BiquadFilterNode => {
-    const node = ctx.createBiquadFilter();
-    node.type = type;
-    node.frequency.value = freq;
-    return node;
-  };
-
   const input = ctx.createGain();
   const dryBypass = ctx.createGain();
-  const wetOutput = ctx.createGain();
-  dryBypass.gain.value = 0;
-  wetOutput.gain.value = 1;
-
+  const wetEntry = ctx.createGain();
+  const wetOut = ctx.createGain();
+  const fade = ctx.createGain();
   const out = ctx.createGain();
+
+  dryBypass.gain.value = 0;
+  wetOut.gain.value = 1;
+
   input.connect(dryBypass);
   dryBypass.connect(out);
-  wetOutput.connect(out);
 
-  // Denoise & clean pre-conditioning
-  const hp = makeFilter('highpass', 10);
-  const denoiseLp = makeFilter('lowpass', 20000);
-  const bands = EQ_BANDS.map((band, index) => {
-    const type: BiquadFilterType =
-      index === 0 ? 'lowshelf' : index === EQ_BANDS.length - 1 ? 'highshelf' : 'peaking';
-    const node = makeFilter(type, band.freqHz);
-    node.Q.value = 1;
-    return node;
-  });
+  input.connect(wetEntry);
+  wetOut.connect(out);
 
-  const comp = ctx.createDynamicsCompressor();
-  const normMakeup = ctx.createGain();
-  const bus = ctx.createGain();
-  const fade = ctx.createGain();
-  const masterGain = ctx.createGain();
+  let currentTopologyKey = '';
+  let mountedSlots: MountedSlot[] = [];
 
-  const delayNode = ctx.createDelay(1.5);
-  const fbGain = ctx.createGain();
-  const echoGain = ctx.createGain();
-  const convolver = ctx.createConvolver();
-  const reverbGain = ctx.createGain();
-  convolver.buffer = createImpulseResponse(ctx);
-
-  input.connect(hp);
-  hp.connect(denoiseLp);
-
-  let chain: AudioNode = denoiseLp;
-  for (const band of bands) {
-    chain.connect(band);
-    chain = band;
-  }
-  chain.connect(comp);
-  comp.connect(normMakeup);
-
-  const ws = ctx.createWaveShaper();
-  ws.oversample = '4x';
-  const lp = makeFilter('lowpass', 20000);
-  const tremGain = ctx.createGain();
-  const sumGain = ctx.createGain();
-  const ringDry = ctx.createGain();
-  const ringWet = ctx.createGain();
-  const ringScale = ctx.createGain();
-  const panner = ctx.createStereoPanner();
-
-  const makeOsc = (freq: number): OscillatorNode => {
-    const osc = ctx.createOscillator();
-    osc.frequency.value = freq;
-    osc.start();
-    return osc;
+  const teardownChain = () => {
+    try {
+      wetEntry.disconnect();
+    } catch {
+      // ignore
+    }
+    try {
+      fade.disconnect();
+    } catch {
+      // ignore
+    }
+    for (const slot of mountedSlots) {
+      try {
+        slot.handle.dispose();
+      } catch {
+        // ignore
+      }
+    }
+    mountedSlots = [];
   };
 
-  // Tremolo LFO
-  const tremOsc = makeOsc(5);
-  const tremDepth = ctx.createGain();
-  tremOsc.connect(tremDepth);
-  tremDepth.connect(tremGain.gain);
+  const rebuildTopology = (state: StudioDspState) => {
+    const activeOrderedTools = ALL_TOOL_ORDER.filter((id) =>
+      state.activeToolIds.includes(id)
+    );
+    const nextKey = `${state.activeFilterId}|${activeOrderedTools.join(',')}`;
+    if (nextKey === currentTopologyKey) {
+      return;
+    }
 
-  // Robot / Ring Modulator
-  const ringOsc = makeOsc(60);
-  ringWet.gain.value = 0;
-  ringOsc.connect(ringScale);
-  ringScale.connect(ringWet.gain);
+    currentTopologyKey = nextKey;
+    teardownChain();
 
-  // Chorus
-  const chorusDelay = ctx.createDelay(0.1);
-  const chorusMix = ctx.createGain();
-  const chorusOsc = makeOsc(0.8);
-  const chorusDepth = ctx.createGain();
-  chorusDelay.delayTime.value = 0.025;
-  chorusOsc.connect(chorusDepth);
-  chorusDepth.gain.value = 0.004;
-  chorusDepth.connect(chorusDelay.delayTime);
+    const preIds = PRE_TOOL_ORDER.filter((id) => activeOrderedTools.includes(id));
+    const midIds = MID_TOOL_ORDER.filter((id) => activeOrderedTools.includes(id));
+    const postIds = POST_TOOL_ORDER.filter((id) => activeOrderedTools.includes(id));
 
-  // Flanger
-  const flangeDelay = ctx.createDelay(0.1);
-  const flangeMix = ctx.createGain();
-  const flangeFb = ctx.createGain();
-  const flangeOsc = makeOsc(0.3);
-  const flangeDepth = ctx.createGain();
-  flangeDelay.delayTime.value = 0.004;
-  flangeOsc.connect(flangeDepth);
-  flangeDepth.gain.value = 0.002;
-  flangeDepth.connect(flangeDelay.delayTime);
+    const newSlots: MountedSlot[] = [];
+    const mountTool = (id: string) => {
+      const def = TOOLS.find((t) => t.id === id);
+      if (!def) return null;
+      const vals = state.toolParamsById[id] ?? getDefaultParamsFor(def);
+      const handle = def.toWebAudio(vals, ctx);
+      const slot: MountedSlot = { id, kind: 'tool', handle };
+      newSlots.push(slot);
+      return handle;
+    };
 
-  // Routing
-  normMakeup.connect(ws);
-  ws.connect(lp);
-  lp.connect(tremGain);
-  tremGain.connect(ringDry);
-  tremGain.connect(ringWet);
-  ringDry.connect(sumGain);
-  ringWet.connect(sumGain);
+    const filterDef = EFFECTS.find((e) => e.id === state.activeFilterId) ?? EFFECTS[0];
+    const filterVals =
+      Object.keys(state.filterParams).length > 0
+        ? state.filterParams
+        : getDefaultParamsFor(filterDef);
 
-  sumGain.connect(fade);
-  sumGain.connect(chorusDelay);
-  chorusDelay.connect(chorusMix);
-  chorusMix.connect(fade);
+    let tail: AudioNode = wetEntry;
 
-  sumGain.connect(flangeDelay);
-  flangeDelay.connect(flangeMix);
-  flangeMix.connect(fade);
-  flangeDelay.connect(flangeFb);
-  flangeFb.connect(flangeDelay);
+    for (const id of preIds) {
+      const h = mountTool(id);
+      if (h) {
+        tail.connect(h.input);
+        tail = h.output;
+      }
+    }
 
-  fade.connect(panner);
-  panner.connect(bus);
+    const filterHandle = filterDef.toWebAudio(filterVals, ctx);
+    newSlots.push({ id: filterDef.id, kind: 'filter', handle: filterHandle });
+    tail.connect(filterHandle.input);
+    tail = filterHandle.output;
 
-  bus.connect(masterGain);
-  bus.connect(delayNode);
-  delayNode.connect(echoGain);
-  echoGain.connect(masterGain);
-  delayNode.connect(fbGain);
-  fbGain.connect(delayNode);
+    for (const id of midIds) {
+      const h = mountTool(id);
+      if (h) {
+        tail.connect(h.input);
+        tail = h.output;
+      }
+    }
 
-  bus.connect(convolver);
-  convolver.connect(reverbGain);
-  reverbGain.connect(masterGain);
+    tail.connect(fade);
+    tail = fade;
 
-  masterGain.connect(wetOutput);
+    for (const id of postIds) {
+      const h = mountTool(id);
+      if (h) {
+        tail.connect(h.input);
+        tail = h.output;
+      }
+    }
+
+    tail.connect(wetOut);
+    mountedSlots = newSlots;
+  };
 
   return {
     input,
     out,
     fade,
-    apply(s: EffectSettings, isComparingOriginal: boolean) {
-      dryBypass.gain.value = isComparingOriginal ? 1 : 0;
-      wetOutput.gain.value = isComparingOriginal ? 0 : 1;
+    apply(state: StudioDspState, isComparingOriginal: boolean): PlaybackFactor {
+      const now = ctx.currentTime;
+      const targetDry = isComparingOriginal ? 1 : 0;
+      const targetWet = isComparingOriginal ? 0 : 1;
+      if (typeof dryBypass.gain.setTargetAtTime === 'function') {
+        dryBypass.gain.setTargetAtTime(targetDry, now, 0.015);
+        wetOut.gain.setTargetAtTime(targetWet, now, 0.015);
+      } else {
+        dryBypass.gain.value = targetDry;
+        wetOut.gain.value = targetWet;
+      }
 
-      const hpFreq = s.clean ? 90 : s.denoise > 0 ? 45 + s.denoise * 65 : 10;
-      hp.frequency.value = hpFreq;
-      denoiseLp.frequency.value = s.denoise > 0 ? 19000 - s.denoise * 6500 : 20000;
+      // Only rebuild AudioNodes if active filter ID or active tool IDs changed!
+      rebuildTopology(state);
 
-      const compActive = s.clean || s.normalize;
-      comp.threshold.value = compActive ? (s.normalize ? -24 : -28) : 0;
-      comp.ratio.value = compActive ? 4 : 1;
-      comp.knee.value = 20;
-      normMakeup.gain.value = s.normalize ? 1.25 : 1.0;
+      let speed = 1;
+      let pitchSemitones = 0;
 
-      bands.forEach((b, i) => {
-        b.gain.value = s.eq[i];
-      });
+      for (const slot of mountedSlots) {
+        const values =
+          slot.kind === 'filter'
+            ? state.filterParams
+            : state.toolParamsById[slot.id] ?? {};
+        slot.handle.update(values, ctx);
+        if (slot.handle.getPlaybackFactor) {
+          const factor = slot.handle.getPlaybackFactor(values);
+          speed *= factor.speed;
+          pitchSemitones += factor.pitchSemitones;
+        }
+      }
 
-      delayNode.delayTime.value = s.echo.delay;
-      fbGain.gain.value = s.echo.feedback;
-      echoGain.gain.value = s.echo.mix;
-      reverbGain.gain.value = s.reverb * 1.4;
-      masterGain.gain.value = s.volume * 0.85;
-
-      ws.curve = s.drive > 0 ? buildDistortionCurve(s.drive) : null;
-      lp.frequency.value = s.lowpass;
-
-      tremGain.gain.value = 1 - s.tremolo.depth / 2;
-      tremDepth.gain.value = s.tremolo.depth / 2;
-      tremOsc.frequency.value = s.tremolo.rate;
-
-      ringScale.gain.value = s.robot.mix;
-      ringDry.gain.value = 1 - s.robot.mix * 0.7;
-      ringOsc.frequency.value = s.robot.freq;
-
-      chorusMix.gain.value = s.chorus * 0.7;
-      flangeMix.gain.value = s.flanger * 0.7;
-      flangeFb.gain.value = s.flanger * 0.6;
-      panner.pan.value = s.pan;
+      return {
+        speed: Math.max(0.4, Math.min(2.6, speed)),
+        pitchSemitones: Math.max(-18, Math.min(18, pitchSemitones)),
+      };
+    },
+    dispose() {
+      teardownChain();
+      input.disconnect();
+      out.disconnect();
     },
   };
 }
 
 export function scheduleFades(
   graph: AudioGraphHandle,
-  settings: EffectSettings,
+  fadeIn: number,
+  fadeOut: number,
+  playbackRate: number,
   startTime: number,
   fromSec: number,
   toSec: number,
   withFadeIn: boolean
 ): void {
-  const len = Math.max(0.01, (toSec - fromSec) / settings.speed);
+  const safeRate = Math.max(0.25, playbackRate || 1);
+  const len = Math.max(0.01, (toSec - fromSec) / safeRate);
   const param = graph.fade.gain;
   param.cancelScheduledValues(0);
-  param.setValueAtTime(withFadeIn && settings.fadeIn > 0 ? 0 : 1, startTime);
-  if (withFadeIn && settings.fadeIn > 0) {
-    param.linearRampToValueAtTime(1, startTime + Math.min(settings.fadeIn, len));
+  param.setValueAtTime(withFadeIn && fadeIn > 0 ? 0 : 1, startTime);
+  if (withFadeIn && fadeIn > 0) {
+    param.linearRampToValueAtTime(1, startTime + Math.min(fadeIn, len));
   }
-  if (settings.fadeOut > 0 && len > settings.fadeOut) {
-    param.setValueAtTime(1, startTime + len - settings.fadeOut);
+  if (fadeOut > 0 && len > fadeOut) {
+    param.setValueAtTime(1, startTime + len - fadeOut);
     param.linearRampToValueAtTime(0, startTime + len);
   }
 }

@@ -58,11 +58,11 @@ export function HeroUpload({
       onDragEnter={handleDragOver}
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
-      className={`mx-auto mt-3 max-w-xl rounded-2xl border bg-[var(--pan)] px-4 py-7 text-center transition-colors sm:mt-5 sm:px-7 sm:py-9 ${
+      className={`mx-auto mt-4 max-w-xl rounded-2xl border bg-[var(--pan)] px-4 py-8 text-center transition-colors sm:px-7 sm:py-10 ${
         isDragging ? 'border-[var(--acc)] bg-[var(--acc-soft)]' : 'border-[var(--line)]'
       }`}
     >
-      <div className="mx-auto grid h-16 w-16 place-items-center rounded-full bg-[var(--pan2)] sm:h-20 sm:w-20">
+      <div className="mx-auto grid h-16 w-16 place-items-center rounded-2xl bg-[var(--pan2)] sm:h-20 sm:w-20">
         <Upload className="h-8 w-8 text-[var(--acc)] sm:h-9 sm:w-9" aria-hidden="true" />
       </div>
 
@@ -70,7 +70,7 @@ export function HeroUpload({
         أضف مؤثراتك على الصوت والفيديو
       </h1>
       <p className="mx-auto mt-2 max-w-sm text-sm text-[var(--mut)]">
-        اسحب ملفاً صوتياً أو فيديو هنا أو اختره من جهازك للمعاينة الفورية، ثم صدّره بجودة عالية من الخادم.
+        اسحب ملفاً صوتياً أو فيديو هنا أو اختره من جهازك للمعاينة الفورية، ثم صدّره بجودة عالية.
       </p>
 
       <div className="mt-6 flex flex-col gap-2.5">
@@ -78,7 +78,7 @@ export function HeroUpload({
           type="button"
           disabled={isLoadingMedia || isRecording}
           onClick={() => inputRef.current?.click()}
-          className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[var(--acc)] px-5 py-3 text-sm font-bold text-[var(--on)] transition-opacity hover:opacity-95 disabled:opacity-50 focus-visible:outline-3 focus-visible:outline-[var(--acc2)] focus-visible:outline-offset-2 whitespace-nowrap"
+          className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-[var(--acc)] px-5 py-3 text-sm font-extrabold text-[var(--on)] transition-opacity hover:opacity-95 disabled:opacity-50 whitespace-nowrap"
         >
           <Upload className="h-4 w-4" aria-hidden="true" />
           <span>{isLoadingMedia ? 'جارٍ القراءة...' : 'اختيار صوت أو فيديو'}</span>
@@ -89,10 +89,10 @@ export function HeroUpload({
             type="button"
             disabled={isLoadingMedia}
             onClick={onToggleRecord}
-            className={`inline-flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-bold transition-colors disabled:opacity-50 focus-visible:outline-3 focus-visible:outline-[var(--acc2)] focus-visible:outline-offset-2 whitespace-nowrap sm:text-sm ${
+            className={`inline-flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-bold transition-colors disabled:opacity-50 whitespace-nowrap sm:text-sm ${
               isRecording
                 ? 'bg-[var(--acc2)] text-[#14171f]'
-                : 'bg-[var(--pan2)] text-[var(--ink)] hover:opacity-90'
+                : 'bg-[var(--pan2)] text-[var(--ink)] hover:bg-[var(--tile-hover)]'
             }`}
           >
             {isRecording ? (
@@ -112,7 +112,7 @@ export function HeroUpload({
             type="button"
             disabled={isLoadingMedia || isRecording}
             onClick={onLoadDemo}
-            className="inline-flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl border border-[var(--line)] bg-transparent px-3 py-2.5 text-xs font-bold text-[var(--ink)] transition-colors hover:bg-[var(--pan2)] disabled:opacity-50 focus-visible:outline-3 focus-visible:outline-[var(--acc2)] focus-visible:outline-offset-2 whitespace-nowrap sm:text-sm"
+            className="inline-flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl border border-[var(--line)] bg-transparent px-3 py-2.5 text-xs font-bold text-[var(--ink)] transition-colors hover:bg-[var(--pan2)] disabled:opacity-50 whitespace-nowrap sm:text-sm"
           >
             <Music2 className="h-4 w-4 text-[var(--acc)] shrink-0" aria-hidden="true" />
             <span>مقطع تجريبي</span>
@@ -121,7 +121,7 @@ export function HeroUpload({
       </div>
 
       <p className="mt-5 text-xs text-[var(--mut)]">
-        الصوت: MP3, WAV, M4A, AAC, OGG, FLAC · الفيديو: MP4, MOV, WEBM, MKV · الحد للتصدير: {maxDurationSeconds} ثانية و{maxFileMb} م.ب
+        MP3 · WAV · M4A · MP4 · MOV · WEBM · الحد للتصدير: {maxDurationSeconds} ثانية و{maxFileMb} م.ب
       </p>
 
       {errorMessage && (

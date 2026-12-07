@@ -1,15 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import presetsData from '@shared/presets.json';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  DEFAULT_EFFECT_SETTINGS,
-  applyPresetPatch,
-  cloneEffectSettings,
-  type EffectSettings,
+  EFFECTS,
+  TOOLS,
+  findEffectById,
+  getDefaultParamsFor,
+  type EffectDefinition,
   type ExportFormat,
   type Mp3Bitrate,
-  type PresetItem,
+  type StudioJobPayload,
   type TrimRange,
-} from '@shared/settings';
+} from '@shared/effects';
 import {
   deleteJobOnServer,
   fetchJobStatus,
@@ -24,22 +24,32 @@ import {
   createDemoAudioBuffer,
   scheduleFades,
   type AudioGraphHandle,
+  type PlaybackFactor,
 } from './utils/audioEngine';
 import {
   buildFallbackWaveformPeaks,
   computeWaveformPeaks,
   detectMediaKind,
-  type TabId,
+  type EditorTabId,
+  type KeyframeMarker,
 } from './utils/clientUtils';
-import { Header } from './components/Header';
+import { AdjustSheet } from './components/AdjustSheet';
+import { EditorWorkspace } from './components/EditorWorkspace';
+import { ExportModal } from './components/ExportModal';
 import { HeroUpload } from './components/HeroUpload';
-import { WaveformPanel } from './components/WaveformPanel';
-import { DesktopTabRail, MobileBottomNav } from './components/BottomNav';
-import { PresetsPanel } from './components/PresetsPanel';
-import { CreativePanel, EchoPanel, EqPanel, TonePanel } from './components/EffectPanels';
-import { ExportPanel } from './components/ExportPanel';
+import { MediaStage } from './components/MediaStage';
+import { TopBar } from './components/TopBar';
 
-const PRESETS = presetsData as PresetItem[];
+interface StudioSnapshot {
+  activeFilterId: string;
+  filterParams: Record<string, number>;
+  activeToolIds: string[];
+  toolParamsById: Record<string, Record<string, number>>;
+  trim: TrimRange;
+  fadeIn: number;
+  fadeOut: number;
+}
+
 const DEFAULT_LIMITS: ServerLimits = {
   maxDurationSeconds: 60,
   maxFileMb: 100,
@@ -48,24 +58,47 @@ const DEFAULT_LIMITS: ServerLimits = {
   jobRetentionMinutes: 30,
 };
 
-function readSavedTheme(): boolean {
-  if (typeof window === 'undefined') return false;
-  try {
-    const saved = window.localStorage.getItem('sada-theme');
-    if (saved === 'dark') return true;
-    if (saved === 'light') return false;
-  } catch {
-    // Ignore storage errors inside restricted iframes
+function createInitialSnapshot(durationEnd = 60): StudioSnapshot {
+  return {
+    activeFilterId: 'original',
+    filterParams: {},
+    activeToolIds: [],
+    toolParamsById: {},
+    trim: { start: 0, end: Math.max(0.1, durationEnd) },
+    fadeIn: 0,
+    fadeOut: 0,
+  };
+}
+
+function cloneSnapshot(s: StudioSnapshot): StudioSnapshot {
+  const toolParamsCopy: Record<string, Record<string, number>> = {};
+  for (const [k, v] of Object.entries(s.toolParamsById)) {
+    toolParamsCopy[k] = { ...v };
   }
+  return {
+    activeFilterId: s.activeFilterId,
+    filterParams: { ...s.filterParams },
+    activeToolIds: [...s.activeToolIds],
+    toolParamsById: toolParamsCopy,
+    trim: { ...s.trim },
+    fadeIn: s.fadeIn,
+    fadeOut: s.fadeOut,
+  };
+}
+
+function loadFavorites(): string[] {
+  if (typeof window === 'undefined') return [];
   try {
-    return window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false;
+    const raw = window.localStorage.getItem('sada-favorites-v1');
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];
   } catch {
-    return false;
+    return [];
   }
 }
 
 export default function App() {
-  const [isDark, setIsDark] = useState<boolean>(readSavedTheme);
   const [limits, setLimits] = useState<ServerLimits>(DEFAULT_LIMITS);
 
   // Loaded media state
@@ -78,17 +111,16 @@ export default function App() {
   const [peaks, setPeaks] = useState<number[]>([]);
   const [audioBuffer, setAudioBuffer] = useState<AudioBuffer | null>(null);
 
-  // Settings + Undo/Redo history
-  const [settings, setSettings] = useState<EffectSettings>(() =>
-    cloneEffectSettings(DEFAULT_EFFECT_SETTINGS)
-  );
-  const [history, setHistory] = useState<EffectSettings[]>(() => [
-    cloneEffectSettings(DEFAULT_EFFECT_SETTINGS),
-  ]);
+  // CapCut-style Studio state + Undo/Redo history
+  const [studio, setStudio] = useState<StudioSnapshot>(() => createInitialSnapshot());
+  const [history, setHistory] = useState<StudioSnapshot[]>(() => [createInitialSnapshot()]);
   const [historyIndex, setHistoryIndex] = useState<number>(0);
-  const [activePreset, setActivePreset] = useState<string>('الأصلي');
-  const [customPreset, setCustomPreset] = useState<PresetItem | null>(null);
-  const [activeTab, setActiveTab] = useState<TabId>('fx');
+  const [activeTab, setActiveTab] = useState<EditorTabId>('filters');
+  const [adjustTargetId, setAdjustTargetId] = useState<string | null>(null);
+  const [favoriteIds, setFavoriteIds] = useState<string[]>(loadFavorites);
+  const [keyframes, setKeyframes] = useState<KeyframeMarker[]>([]);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [isSearchOpen, setIsSearchOpen] = useState(false);
 
   // Playback state
   const [isPlaying, setIsPlaying] = useState(false);
@@ -102,7 +134,8 @@ export default function App() {
   const [isRecording, setIsRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
 
-  // Server export state
+  // Server export state & modal
+  const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [exportFormat, setExportFormat] = useState<ExportFormat>('mp3');
   const [mp3Bitrate, setMp3Bitrate] = useState<Mp3Bitrate>(192);
   const [isExporting, setIsExporting] = useState(false);
@@ -123,13 +156,15 @@ export default function App() {
 
   const mediaTypeRef = useRef(mediaType);
   const bufferRef = useRef(audioBuffer);
-  const settingsRef = useRef(settings);
+  const studioRef = useRef(studio);
   const durationRef = useRef(duration);
   const playingRef = useRef(isPlaying);
   const loopRef = useRef(isLooping);
   const comparingRef = useRef(isComparingOriginal);
+  const playbackFactorRef = useRef<PlaybackFactor>({ speed: 1, pitchSemitones: 0 });
   const offsetRef = useRef(0);
   const startTimeRef = useRef(0);
+  const appliedRateRef = useRef(1);
 
   const mediaUrlRef = useRef<string | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -140,19 +175,18 @@ export default function App() {
 
   mediaTypeRef.current = mediaType;
   bufferRef.current = audioBuffer;
-  settingsRef.current = settings;
+  studioRef.current = studio;
   durationRef.current = duration;
   loopRef.current = isLooping;
   comparingRef.current = isComparingOriginal;
 
   useEffect(() => {
-    document.documentElement.classList.toggle('dark', isDark);
     try {
-      window.localStorage.setItem('sada-theme', isDark ? 'dark' : 'light');
+      window.localStorage.setItem('sada-favorites-v1', JSON.stringify(favoriteIds));
     } catch {
       // Ignore storage access errors
     }
-  }, [isDark]);
+  }, [favoriteIds]);
 
   useEffect(() => {
     fetchServerHealth()
@@ -181,7 +215,7 @@ export default function App() {
       analyser.fftSize = 128;
       graph.out.connect(ctx.destination);
       graph.out.connect(analyser);
-      graph.apply(settingsRef.current, comparingRef.current);
+      playbackFactorRef.current = graph.apply(studioRef.current, comparingRef.current);
 
       ctxRef.current = ctx;
       graphRef.current = graph;
@@ -196,15 +230,47 @@ export default function App() {
     };
   }, []);
 
-  // Re-apply live DSP settings whenever settings or Compare toggle changes
+  const getPlaybackPosition = useCallback((): number => {
+    if (mediaTypeRef.current === 'video' && videoRef.current) {
+      return videoRef.current.currentTime || 0;
+    }
+    const trimEnd = Math.min(durationRef.current, studioRef.current.trim.end);
+    if (!playingRef.current || !ctxRef.current) {
+      return offsetRef.current;
+    }
+    const elapsed = (ctxRef.current.currentTime - startTimeRef.current) * appliedRateRef.current;
+    return Math.min(trimEnd, offsetRef.current + elapsed);
+  }, []);
+
+  // Re-apply live DSP settings smoothly (without rebuilding audio graph during slider moves!)
   useEffect(() => {
     if (graphRef.current) {
-      graphRef.current.apply(settings, isComparingOriginal);
+      const factor = graphRef.current.apply(studio, isComparingOriginal);
+      playbackFactorRef.current = factor;
+
+      const nextRate = isComparingOriginal
+        ? 1
+        : Math.max(
+            0.25,
+            Math.min(4, factor.speed * Math.pow(2, factor.pitchSemitones / 12))
+          );
+
+      if (mediaTypeRef.current === 'video' && videoRef.current) {
+        videoRef.current.playbackRate = isComparingOriginal ? 1 : factor.speed;
+      } else if (playingRef.current && srcRef.current && ctxRef.current) {
+        if (Math.abs(nextRate - appliedRateRef.current) > 0.002) {
+          offsetRef.current = getPlaybackPosition();
+          startTimeRef.current = ctxRef.current.currentTime;
+          appliedRateRef.current = nextRate;
+          if (typeof srcRef.current.playbackRate.setTargetAtTime === 'function') {
+            srcRef.current.playbackRate.setTargetAtTime(nextRate, ctxRef.current.currentTime, 0.02);
+          } else {
+            srcRef.current.playbackRate.value = nextRate;
+          }
+        }
+      }
     }
-    if (mediaTypeRef.current === 'video' && videoRef.current) {
-      videoRef.current.playbackRate = isComparingOriginal ? 1 : settings.speed;
-    }
-  }, [settings, isComparingOriginal]);
+  }, [studio, isComparingOriginal, getPlaybackPosition]);
 
   const attachVideoElementToGraph = useCallback(() => {
     const videoEl = videoRef.current;
@@ -217,23 +283,8 @@ export default function App() {
     }
     graph.fade.gain.cancelScheduledValues(0);
     graph.fade.gain.setValueAtTime(1, ctx.currentTime);
-    videoEl.playbackRate = comparingRef.current ? 1 : settingsRef.current.speed;
+    videoEl.playbackRate = comparingRef.current ? 1 : playbackFactorRef.current.speed;
   }, [ensureAudioGraph]);
-
-  const getPlaybackPosition = useCallback((): number => {
-    if (mediaTypeRef.current === 'video' && videoRef.current) {
-      return videoRef.current.currentTime || 0;
-    }
-    const trimEnd = Math.min(durationRef.current, settingsRef.current.trim.end);
-    if (!playingRef.current || !ctxRef.current) {
-      return offsetRef.current;
-    }
-    const rate = comparingRef.current
-      ? 1
-      : settingsRef.current.speed * Math.pow(2, settingsRef.current.pitchSemitones / 12);
-    const elapsed = (ctxRef.current.currentTime - startTimeRef.current) * rate;
-    return Math.min(trimEnd, offsetRef.current + elapsed);
-  }, []);
 
   const pausePlayback = useCallback(() => {
     if (mediaTypeRef.current === 'video' && videoRef.current) {
@@ -264,7 +315,7 @@ export default function App() {
     if (mediaTypeRef.current === 'video' && videoRef.current) {
       attachVideoElementToGraph();
       const v = videoRef.current;
-      const { start, end } = settingsRef.current.trim;
+      const { start, end } = studioRef.current.trim;
       if (v.currentTime < start || v.currentTime >= end - 0.05) {
         v.currentTime = start;
       }
@@ -280,7 +331,7 @@ export default function App() {
     const buf = bufferRef.current;
     if (!buf) return;
     const { ctx, graph } = ensureAudioGraph();
-    const { start, end } = settingsRef.current.trim;
+    const { start, end } = studioRef.current.trim;
     const safeEnd = Math.min(buf.duration, end);
     const safeStart = Math.max(0, Math.min(start, safeEnd - 0.05));
 
@@ -290,15 +341,19 @@ export default function App() {
 
     const src = ctx.createBufferSource();
     src.buffer = buf;
+    const factor = playbackFactorRef.current;
     const previewRate = comparingRef.current
       ? 1
-      : settingsRef.current.speed * Math.pow(2, settingsRef.current.pitchSemitones / 12);
-    src.playbackRate.value = Math.max(0.25, Math.min(4, previewRate));
+      : Math.max(0.25, Math.min(4, factor.speed * Math.pow(2, factor.pitchSemitones / 12)));
+    src.playbackRate.value = previewRate;
+    appliedRateRef.current = previewRate;
     src.connect(graph.input);
 
     scheduleFades(
       graph,
-      settingsRef.current,
+      studioRef.current.fadeIn,
+      studioRef.current.fadeOut,
+      previewRate,
       ctx.currentTime,
       offsetRef.current,
       safeEnd,
@@ -314,7 +369,7 @@ export default function App() {
       if (srcRef.current !== src || !playingRef.current) return;
       srcRef.current = null;
       playingRef.current = false;
-      offsetRef.current = settingsRef.current.trim.start;
+      offsetRef.current = studioRef.current.trim.start;
       if (loopRef.current) {
         startPlayback();
       } else {
@@ -325,14 +380,14 @@ export default function App() {
     src.start(0, offsetRef.current, Math.max(0.01, safeEnd - offsetRef.current));
   }, [attachVideoElementToGraph, ensureAudioGraph]);
 
-  // Enforce trim boundaries while playing video via MediaElementAudioSource
+  // Enforce trim boundaries while playing video
   useEffect(() => {
     if (!hasMedia || mediaType !== 'video' || !isPlaying) return;
     let raf = 0;
     const tick = () => {
       const v = videoRef.current;
       if (v && playingRef.current) {
-        const { start, end } = settingsRef.current.trim;
+        const { start, end } = studioRef.current.trim;
         if (v.currentTime >= end - 0.03) {
           if (loopRef.current) {
             v.currentTime = start;
@@ -354,7 +409,7 @@ export default function App() {
 
   const seekTo = useCallback(
     (seconds: number) => {
-      const { start, end } = settingsRef.current.trim;
+      const { start, end } = studioRef.current.trim;
       const clamped = Math.max(start, Math.min(end, seconds));
       if (mediaTypeRef.current === 'video' && videoRef.current) {
         videoRef.current.currentTime = clamped;
@@ -374,7 +429,14 @@ export default function App() {
     if (!hasMedia) return;
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName || '';
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON') {
+      const role = (e.target as HTMLElement | null)?.getAttribute('role') || '';
+      if (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        tag === 'BUTTON' ||
+        role === 'slider'
+      ) {
         return;
       }
       if (e.code === 'Space') {
@@ -394,8 +456,8 @@ export default function App() {
   }, [hasMedia, getPlaybackPosition, pausePlayback, seekTo, startPlayback]);
 
   const commitSnapshot = useCallback(
-    (nextSettings: EffectSettings) => {
-      const snapshot = cloneEffectSettings(nextSettings);
+    (nextSnap: StudioSnapshot) => {
+      const snapshot = cloneSnapshot(nextSnap);
       setHistory((prev) => {
         const sliced = prev.slice(0, historyIndex + 1);
         const updated = [...sliced, snapshot];
@@ -406,47 +468,172 @@ export default function App() {
     [historyIndex]
   );
 
-  const updateSettings = useCallback(
-    (updater: (prev: EffectSettings) => EffectSettings, commit = false) => {
-      setSettings((prev) => {
-        const next = updater(prev);
-        if (commit) {
-          commitSnapshot(next);
-        }
-        return next;
-      });
-      setActivePreset('مخصّص');
-    },
-    [commitSnapshot]
-  );
-
-  const handleCommitCurrent = useCallback(() => {
-    commitSnapshot(settingsRef.current);
-  }, [commitSnapshot]);
-
   const handleUndo = () => {
     if (historyIndex <= 0) return;
     const nextIdx = historyIndex - 1;
+    const restored = cloneSnapshot(history[nextIdx]);
     setHistoryIndex(nextIdx);
-    setSettings(cloneEffectSettings(history[nextIdx]));
-    setActivePreset('تراجع');
+    setStudio(restored);
+    if (
+      adjustTargetId &&
+      restored.activeFilterId !== adjustTargetId &&
+      !restored.activeToolIds.includes(adjustTargetId)
+    ) {
+      setAdjustTargetId(null);
+    }
+    setStudioNotice('تم التراجع خطوة.');
   };
 
   const handleRedo = () => {
     if (historyIndex >= history.length - 1) return;
     const nextIdx = historyIndex + 1;
+    const restored = cloneSnapshot(history[nextIdx]);
     setHistoryIndex(nextIdx);
-    setSettings(cloneEffectSettings(history[nextIdx]));
-    setActivePreset('إعادة');
+    setStudio(restored);
+    setStudioNotice('تمت الإعادة.');
   };
 
-  const resetEffectsOnly = () => {
-    const clean = cloneEffectSettings(DEFAULT_EFFECT_SETTINGS);
-    clean.trim = { ...settingsRef.current.trim };
-    setSettings(clean);
-    commitSnapshot(clean);
-    setActivePreset('الأصلي');
-    setStudioNotice('تمت إعادة ضبط المؤثرات.');
+  // CapCut Tile Interaction: 1st Tap applies immediately with defaults + white border; 2nd Tap opens «ضبط»
+  const handleTapTile = (def: EffectDefinition) => {
+    if (def.kind === 'filter') {
+      if (studioRef.current.activeFilterId === def.id) {
+        setAdjustTargetId(def.id);
+        return;
+      }
+      const next: StudioSnapshot = {
+        ...cloneSnapshot(studioRef.current),
+        activeFilterId: def.id,
+        filterParams: getDefaultParamsFor(def),
+      };
+      setStudio(next);
+      commitSnapshot(next);
+      setAdjustTargetId(null);
+      setStudioNotice(`تم تطبيق «${def.name}». اضغط مجدداً للضبط.`);
+    } else {
+      if (studioRef.current.activeToolIds.includes(def.id)) {
+        setAdjustTargetId(def.id);
+        return;
+      }
+      const prev = cloneSnapshot(studioRef.current);
+      const next: StudioSnapshot = {
+        ...prev,
+        activeToolIds: [...prev.activeToolIds, def.id],
+        toolParamsById: {
+          ...prev.toolParamsById,
+          [def.id]: getDefaultParamsFor(def),
+        },
+      };
+      setStudio(next);
+      commitSnapshot(next);
+      setAdjustTargetId(null);
+      setStudioNotice(`تم تفعيل أداة «${def.name}». اضغط مجدداً للضبط.`);
+    }
+  };
+
+  const handleToggleFavorite = (id: string) => {
+    const def = findEffectById(id);
+    setFavoriteIds((prev) => {
+      const exists = prev.includes(id);
+      const next = exists ? prev.filter((x) => x !== id) : [...prev, id];
+      if (def) {
+        setStudioNotice(
+          exists ? `تمت إزالة «${def.name}» من المفضلة.` : `تمت إضافة «${def.name}» إلى المفضلة.`
+        );
+      }
+      return next;
+    });
+  };
+
+  const handleAdjustParamChange = (key: string, value: number) => {
+    if (!adjustTargetId) return;
+    const def = findEffectById(adjustTargetId);
+    if (!def) return;
+
+    setStudio((prev) => {
+      if (def.kind === 'filter') {
+        return {
+          ...prev,
+          filterParams: {
+            ...prev.filterParams,
+            [key]: value,
+          },
+        };
+      }
+      return {
+        ...prev,
+        toolParamsById: {
+          ...prev.toolParamsById,
+          [def.id]: {
+            ...(prev.toolParamsById[def.id] ?? getDefaultParamsFor(def)),
+            [key]: value,
+          },
+        },
+      };
+    });
+  };
+
+  const handleAdjustReplaceAll = (nextValues: Record<string, number>, commit = false) => {
+    if (!adjustTargetId) return;
+    const def = findEffectById(adjustTargetId);
+    if (!def) return;
+
+    setStudio((prev) => {
+      const next: StudioSnapshot =
+        def.kind === 'filter'
+          ? { ...prev, filterParams: { ...nextValues } }
+          : {
+              ...prev,
+              toolParamsById: { ...prev.toolParamsById, [def.id]: { ...nextValues } },
+            };
+      if (commit) commitSnapshot(next);
+      return next;
+    });
+  };
+
+  const handleResetAdjustTarget = () => {
+    if (!adjustTargetId) return;
+    const def = findEffectById(adjustTargetId);
+    if (!def) return;
+    const defaults = getDefaultParamsFor(def);
+    handleAdjustReplaceAll(defaults, true);
+    setStudioNotice(`تمت إعادة ضبط «${def.name}» للقيم الافتراضية.`);
+  };
+
+  const handleDisableAdjustTool = () => {
+    if (!adjustTargetId) return;
+    const def = findEffectById(adjustTargetId);
+    if (!def || def.kind !== 'tool') return;
+    const prev = cloneSnapshot(studioRef.current);
+    const next: StudioSnapshot = {
+      ...prev,
+      activeToolIds: prev.activeToolIds.filter((id) => id !== def.id),
+    };
+    setStudio(next);
+    commitSnapshot(next);
+    setAdjustTargetId(null);
+    setStudioNotice(`تم إيقاف أداة «${def.name}».`);
+  };
+
+  const handleToggleKeyframe = () => {
+    const pos = getPlaybackPosition();
+    setKeyframes((prev) => {
+      const nearIdx = prev.findIndex((k) => Math.abs(k.time - pos) < 0.35);
+      if (nearIdx >= 0) {
+        const next = prev.filter((_, idx) => idx !== nearIdx);
+        setStudioNotice('تمت إزالة الإطار المفتاحي.');
+        return next;
+      }
+      const next = [
+        ...prev,
+        {
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          time: pos,
+          filterId: studioRef.current.activeFilterId,
+        },
+      ].sort((a, b) => a.time - b.time);
+      setStudioNotice('تمت إضافة إطار مفتاحي عند الموضع الحالي.');
+      return next;
+    });
   };
 
   const initializeEditorState = useCallback(
@@ -467,8 +654,7 @@ export default function App() {
       mediaUrlRef.current = params.objectUrl;
 
       const initialEnd = Math.min(params.dur, limits.maxDurationSeconds);
-      const initialSettings = cloneEffectSettings(DEFAULT_EFFECT_SETTINGS);
-      initialSettings.trim = { start: 0, end: Math.max(0.1, initialEnd) };
+      const initialSnap = createInitialSnapshot(initialEnd);
 
       setMediaType(params.kind);
       setMediaFile(params.file);
@@ -477,17 +663,21 @@ export default function App() {
       setDuration(params.dur);
       setPeaks(params.wavePeaks);
       setAudioBuffer(params.decodedBuffer);
-      setSettings(initialSettings);
-      setHistory([cloneEffectSettings(initialSettings)]);
+      setStudio(initialSnap);
+      setHistory([cloneSnapshot(initialSnap)]);
       setHistoryIndex(0);
-      setActivePreset('الأصلي');
+      setAdjustTargetId(null);
+      setKeyframes([]);
+      setSearchQuery('');
+      setIsSearchOpen(false);
       setExportFormat(params.kind === 'video' ? 'mp4' : 'mp3');
       setCompletedJob(null);
       setExportError('');
       setExportProgress(0);
       setExportStatus('');
+      setIsExportModalOpen(false);
       setStudioNotice(params.notice);
-      setActiveTab('fx');
+      setActiveTab('filters');
       offsetRef.current = 0;
       setHasMedia(true);
     },
@@ -549,7 +739,6 @@ export default function App() {
           };
         }).catch(() => 0);
 
-        // Try decoding waveform peaks from video audio track when browser supports codec
         let wavePeaks = buildFallbackWaveformPeaks(600);
         let fallbackDur = videoDur;
         if (file.size <= 120 * 1024 * 1024) {
@@ -664,11 +853,11 @@ export default function App() {
       wavePeaks: computeWaveformPeaks(demoBuf.getChannelData(0), 600),
       decodedBuffer: demoBuf,
       objectUrl: null,
-      notice: 'مقطع تجريبي جاهز — جرّب التأثيرات الجاهزة ثم صدّره من الخادم.',
+      notice: 'مقطع تجريبي جاهز — اختر أي بطاقة مؤثر للمعاينة الفورية.',
     });
   };
 
-  const handleNewFile = () => {
+  const handleCloseFile = () => {
     pausePlayback();
     pollCancelRef.current = true;
     if (activeJobIdRef.current) {
@@ -684,47 +873,10 @@ export default function App() {
     setMediaUrl(null);
     setAudioBuffer(null);
     setCompletedJob(null);
+    setAdjustTargetId(null);
+    setIsExportModalOpen(false);
     setHeroError('');
     setExportError('');
-  };
-
-  const handleSelectPreset = (preset: PresetItem) => {
-    const next = applyPresetPatch(settingsRef.current, preset);
-    setSettings(next);
-    commitSnapshot(next);
-    setActivePreset(preset.name);
-    setStudioNotice('');
-  };
-
-  const handleSaveCustomPreset = () => {
-    const saved: PresetItem = {
-      id: 'custom-session-preset',
-      name: 'تأثير خاص بي',
-      description: 'آخر إعدادات حفظتها خلال هذه الجلسة',
-      patch: {
-        volume: settings.volume,
-        speed: settings.speed,
-        pitchSemitones: settings.pitchSemitones,
-        denoise: settings.denoise,
-        clean: settings.clean,
-        normalize: settings.normalize,
-        eq: [...settings.eq] as [number, number, number, number, number],
-        echo: { ...settings.echo },
-        reverb: settings.reverb,
-        drive: settings.drive,
-        lowpass: settings.lowpass,
-        chorus: settings.chorus,
-        flanger: settings.flanger,
-        tremolo: { ...settings.tremolo },
-        robot: { ...settings.robot },
-        pan: settings.pan,
-        fadeIn: settings.fadeIn,
-        fadeOut: settings.fadeOut,
-      },
-    };
-    setCustomPreset(saved);
-    setActivePreset(saved.name);
-    setStudioNotice('تم حفظ «تأثير خاص بي» لهذه الجلسة.');
   };
 
   const handleExport = async () => {
@@ -741,15 +893,28 @@ export default function App() {
       activeJobIdRef.current = null;
     }
 
+    const s = studioRef.current;
+    const payload: StudioJobPayload = {
+      format: exportFormat,
+      mp3Bitrate,
+      trim: s.trim,
+      fadeIn: s.fadeIn,
+      fadeOut: s.fadeOut,
+      activeFilterId: s.activeFilterId,
+      filterParams: s.filterParams,
+      activeTools: s.activeToolIds
+        .filter((id) => TOOLS.some((t) => t.id === id))
+        .map((id) => ({
+          id,
+          params: s.toolParamsById[id] ?? {},
+        })),
+    };
+
     try {
       const uploadRes = await uploadJobWithProgress(
         mediaFile,
         fileName || 'media.bin',
-        {
-          format: exportFormat,
-          mp3Bitrate,
-          settings: settingsRef.current,
-        },
+        payload,
         (uploadPct) => {
           setExportProgress(Math.min(35, Math.round(uploadPct * 0.35)));
           setExportStatus(
@@ -799,7 +964,6 @@ export default function App() {
     if (downloadCleanupTimerRef.current) {
       window.clearTimeout(downloadCleanupTimerRef.current);
     }
-    // Give the browser time to finish streaming the attachment, then clean up on server
     downloadCleanupTimerRef.current = window.setTimeout(() => {
       void deleteJobOnServer(jobId);
       if (activeJobIdRef.current === jobId) {
@@ -819,23 +983,53 @@ export default function App() {
     setExportStatus('تم حذف الملف من الخادم.');
   };
 
-  const selectedSpan = Math.max(0, settings.trim.end - settings.trim.start);
+  const activeEffectDef = useMemo(
+    () => EFFECTS.find((e) => e.id === studio.activeFilterId) ?? EFFECTS[0],
+    [studio.activeFilterId]
+  );
+
+  const adjustEffectDef = useMemo(
+    () => (adjustTargetId ? findEffectById(adjustTargetId) ?? null : null),
+    [adjustTargetId]
+  );
+
+  const adjustEffectValues = useMemo(() => {
+    if (!adjustEffectDef) return {};
+    if (adjustEffectDef.kind === 'filter') {
+      return studio.filterParams;
+    }
+    return studio.toolParamsById[adjustEffectDef.id] ?? getDefaultParamsFor(adjustEffectDef);
+  }, [adjustEffectDef, studio.filterParams, studio.toolParamsById]);
+
+  const selectedSpan = Math.max(0, studio.trim.end - studio.trim.start);
 
   return (
-    <div className="min-h-screen pb-24 sm:pb-10">
-      <Header
+    <div className="min-h-screen bg-[var(--bg)] pb-8 text-[var(--ink)]">
+      <TopBar
         hasMedia={hasMedia}
-        isDark={isDark}
+        mediaType={mediaType}
+        format={exportFormat}
+        mp3Bitrate={mp3Bitrate}
         canUndo={historyIndex > 0}
         canRedo={historyIndex < history.length - 1}
-        onToggleTheme={() => setIsDark((d) => !d)}
+        isComparingOriginal={isComparingOriginal}
+        isSearchOpen={isSearchOpen}
+        onCloseFile={handleCloseFile}
         onUndo={handleUndo}
         onRedo={handleRedo}
-        onResetEffects={resetEffectsOnly}
-        onNewFile={handleNewFile}
+        onSetComparing={setIsComparingOriginal}
+        onToggleSearch={() => {
+          setIsSearchOpen((v) => !v);
+          if (activeTab === 'trim') setActiveTab('filters');
+        }}
+        onQualityChange={(fmt, br) => {
+          setExportFormat(fmt);
+          setMp3Bitrate(br);
+        }}
+        onOpenExport={() => setIsExportModalOpen(true)}
       />
 
-      <main className="mx-auto max-w-xl px-3 pt-3 sm:px-4 sm:pt-4">
+      <main className="mx-auto max-w-xl px-2.5 pt-2.5 sm:px-3">
         {!hasMedia ? (
           <HeroUpload
             isRecording={isRecording}
@@ -849,8 +1043,8 @@ export default function App() {
             onLoadDemo={handleLoadDemo}
           />
         ) : (
-          <div className="space-y-3">
-            <WaveformPanel
+          <div className="space-y-2.5">
+            <MediaStage
               mediaType={mediaType}
               mediaUrl={mediaUrl}
               videoRef={videoRef}
@@ -859,18 +1053,20 @@ export default function App() {
               duration={duration}
               maxDurationSeconds={limits.maxDurationSeconds}
               currentTime={getPlaybackPosition()}
-              trim={settings.trim}
+              trim={studio.trim}
+              keyframes={keyframes}
               isPlaying={isPlaying}
               isLooping={isLooping}
               isComparingOriginal={isComparingOriginal}
-              activePreset={activePreset}
+              activeEffectName={activeEffectDef.name}
+              activeToolsCount={studio.activeToolIds.length}
               noticeMessage={studioNotice}
               analyser={analyserRef.current}
               getPlaybackPosition={getPlaybackPosition}
               onTogglePlay={() => (playingRef.current ? pausePlayback() : startPlayback())}
               onSeek={seekTo}
               onTrimChange={(nextTrim: TrimRange, commit: boolean) => {
-                setSettings((prev) => {
+                setStudio((prev) => {
                   const next = { ...prev, trim: nextTrim };
                   if (commit) commitSnapshot(next);
                   return next;
@@ -881,7 +1077,7 @@ export default function App() {
                   start: 0,
                   end: Math.min(duration, limits.maxDurationSeconds),
                 };
-                setSettings((prev) => {
+                setStudio((prev) => {
                   const next = { ...prev, trim: nextTrim };
                   commitSnapshot(next);
                   return next;
@@ -889,7 +1085,7 @@ export default function App() {
                 seekTo(0);
               }}
               onToggleLoop={() => setIsLooping((l) => !l)}
-              onSetComparing={setIsComparingOriginal}
+              onToggleKeyframe={handleToggleKeyframe}
               onVideoLoadedMetadata={() => {
                 const v = videoRef.current;
                 if (v && Number.isFinite(v.duration) && v.duration > 0) {
@@ -899,7 +1095,7 @@ export default function App() {
               }}
               onVideoEnded={() => {
                 if (loopRef.current && videoRef.current) {
-                  videoRef.current.currentTime = settingsRef.current.trim.start;
+                  videoRef.current.currentTime = studioRef.current.trim.start;
                   void videoRef.current.play();
                 } else {
                   playingRef.current = false;
@@ -908,75 +1104,86 @@ export default function App() {
               }}
             />
 
-            <DesktopTabRail activeTab={activeTab} onSelectTab={setActiveTab} />
-
-            {activeTab === 'fx' && (
-              <PresetsPanel
-                presets={PRESETS}
-                activePreset={activePreset}
-                customPreset={customPreset}
-                onSelectPreset={handleSelectPreset}
-                onSaveCustomPreset={handleSaveCustomPreset}
-              />
-            )}
-
-            {activeTab === 'tone' && (
-              <TonePanel
-                settings={settings}
-                onUpdate={updateSettings}
-                onCommit={handleCommitCurrent}
-              />
-            )}
-
-            {activeTab === 'eq' && (
-              <EqPanel
-                settings={settings}
-                onUpdate={updateSettings}
-                onCommit={handleCommitCurrent}
-              />
-            )}
-
-            {activeTab === 'echo' && (
-              <EchoPanel
-                settings={settings}
-                onUpdate={updateSettings}
-                onCommit={handleCommitCurrent}
-              />
-            )}
-
-            {activeTab === 'mod' && (
-              <CreativePanel
-                settings={settings}
-                onUpdate={updateSettings}
-                onCommit={handleCommitCurrent}
-              />
-            )}
-
-            {activeTab === 'out' && (
-              <ExportPanel
-                mediaType={mediaType}
-                format={exportFormat}
-                mp3Bitrate={mp3Bitrate}
-                selectedDuration={selectedSpan}
-                maxDurationSeconds={limits.maxDurationSeconds}
-                isExporting={isExporting}
-                progress={exportProgress}
-                statusMessage={exportStatus}
-                errorMessage={exportError}
-                completedJob={completedJob}
-                onSelectFormat={setExportFormat}
-                onSelectBitrate={setMp3Bitrate}
-                onExport={() => void handleExport()}
-                onDownloaded={handleDownloadedCleanup}
-                onDeleteServerFile={(id) => void handleDeleteServerFile(id)}
-                onResetAll={resetEffectsOnly}
-              />
-            )}
+            <EditorWorkspace
+              activeTab={activeTab}
+              activeFilterId={studio.activeFilterId}
+              activeToolIds={studio.activeToolIds}
+              favoriteIds={favoriteIds}
+              adjustTargetId={adjustTargetId}
+              searchQuery={searchQuery}
+              isSearchOpen={isSearchOpen}
+              duration={duration}
+              maxDurationSeconds={limits.maxDurationSeconds}
+              trim={studio.trim}
+              fadeIn={studio.fadeIn}
+              fadeOut={studio.fadeOut}
+              onSelectTab={setActiveTab}
+              onConfirmAction={() => {
+                if (adjustTargetId) {
+                  setAdjustTargetId(null);
+                  setStudioNotice('تم تأكيد الضبط.');
+                } else {
+                  commitSnapshot(studioRef.current);
+                  setStudioNotice('تم تأكيد التعديلات الحالية.');
+                }
+              }}
+              onTapTile={handleTapTile}
+              onToggleFavorite={handleToggleFavorite}
+              onSearchChange={setSearchQuery}
+              onToggleSearch={() => setIsSearchOpen((v) => !v)}
+              onSetFirstWindowTrim={() => {
+                const nextTrim = {
+                  start: 0,
+                  end: Math.min(duration, limits.maxDurationSeconds),
+                };
+                setStudio((prev) => {
+                  const next = { ...prev, trim: nextTrim };
+                  commitSnapshot(next);
+                  return next;
+                });
+                seekTo(0);
+              }}
+              onFadeChange={(field, val) => {
+                setStudio((prev) => ({ ...prev, [field]: val }));
+              }}
+              onCommit={() => commitSnapshot(studioRef.current)}
+            />
           </div>
         )}
       </main>
 
-      {hasMedia && <MobileBottomNav activeTab={activeTab} onSelectTab={setActiveTab} />}
+      {hasMedia && (
+        <AdjustSheet
+          effect={adjustEffectDef}
+          values={adjustEffectValues}
+          onChangeParam={handleAdjustParamChange}
+          onReplaceAllParams={handleAdjustReplaceAll}
+          onCommit={() => commitSnapshot(studioRef.current)}
+          onResetEffect={handleResetAdjustTarget}
+          onDisableTool={adjustEffectDef?.kind === 'tool' ? handleDisableAdjustTool : undefined}
+          onCollapse={() => setAdjustTargetId(null)}
+        />
+      )}
+
+      <ExportModal
+        isOpen={isExportModalOpen}
+        mediaType={mediaType}
+        format={exportFormat}
+        mp3Bitrate={mp3Bitrate}
+        selectedDuration={selectedSpan}
+        maxDurationSeconds={limits.maxDurationSeconds}
+        isExporting={isExporting}
+        progress={exportProgress}
+        statusMessage={exportStatus}
+        errorMessage={exportError}
+        completedJob={completedJob}
+        onClose={() => setIsExportModalOpen(false)}
+        onSelectFormat={setExportFormat}
+        onSelectBitrate={setMp3Bitrate}
+        onExport={() => void handleExport()}
+        onDownloaded={handleDownloadedCleanup}
+        onDeleteServerFile={(id) => void handleDeleteServerFile(id)}
+      />
     </div>
   );
 }

@@ -1,22 +1,26 @@
-import type { TrimRange } from '@shared/settings';
+import type { TrimRange } from '@shared/effects';
 
-export type TabId = 'fx' | 'tone' | 'eq' | 'echo' | 'mod' | 'out';
+export type EditorTabId = 'filters' | 'tools' | 'trim';
 
-export const TABS: Array<{ id: TabId; label: string; title: string; subtitle: string }> = [
-  { id: 'fx', label: 'تأثيرات', title: 'تأثيرات جاهزة', subtitle: '30 تأثيراً جاهزاً يُطبَّق فوراً أثناء التشغيل' },
-  { id: 'tone', label: 'الصوت', title: 'الصوت والوضوح', subtitle: 'المستوى، السرعة، النغمة، الضوضاء والتلاشي' },
-  { id: 'eq', label: 'الموازن', title: 'الموازن (EQ)', subtitle: 'ارفع أو اخفض كل نطاق ترددي بدقة ±12dB' },
-  { id: 'echo', label: 'الصدى', title: 'الصدى والقاعة', subtitle: 'أضف عمقاً ومساحة لصوتك' },
-  { id: 'mod', label: 'إبداعي', title: 'مؤثرات إبداعية', subtitle: 'تشويه، كورس، فلانجر، ترمولو، روبوت وتوازن' },
-  { id: 'out', label: 'تصدير', title: 'التصدير والحفظ', subtitle: 'معالجة احترافية على الخادم وتنزيل فوري' },
-];
+export interface KeyframeMarker {
+  id: string;
+  time: number;
+  filterId: string;
+}
 
 export const EQ_BANDS = [
-  { freqLabel: '60', freqHz: 60, name: 'جهير' },
-  { freqLabel: '230', freqHz: 230, name: 'دافئ' },
-  { freqLabel: '910', freqHz: 910, name: 'وسط' },
-  { freqLabel: '3.6k', freqHz: 3600, name: 'وضوح' },
-  { freqLabel: '14k', freqHz: 14000, name: 'هواء' },
+  { key: 'b60', freqLabel: '60', freqHz: 60, name: 'جهير' },
+  { key: 'b230', freqLabel: '230', freqHz: 230, name: 'دافئ' },
+  { key: 'b910', freqLabel: '910', freqHz: 910, name: 'وسط' },
+  { key: 'b3600', freqLabel: '3.6k', freqHz: 3600, name: 'وضوح' },
+  { key: 'b14000', freqLabel: '14k', freqHz: 14000, name: 'هواء' },
+] as const;
+
+export const EQ_PRESETS: Array<{ label: string; values: Record<string, number> }> = [
+  { label: 'جهير', values: { b60: 7, b230: 4, b910: -1, b3600: 1, b14000: 2 } },
+  { label: 'أصوات', values: { b60: -3, b230: 1, b910: 2, b3600: 5, b14000: 3 } },
+  { label: 'موسيقى', values: { b60: 4, b230: 1, b910: -1.5, b3600: 3, b14000: 4.5 } },
+  { label: 'مسطح', values: { b60: 0, b230: 0, b910: 0, b3600: 0, b14000: 0 } },
 ];
 
 const VIDEO_EXTS = new Set(['mp4', 'mov', 'webm', 'mkv', 'm4v', '3gp', 'avi']);
@@ -43,17 +47,6 @@ export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 بايت';
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} ك.ب`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} م.ب`;
-}
-
-export function buildDistortionCurve(amount: number, samples = 1024): Float32Array<ArrayBuffer> {
-  const k = amount * 120;
-  const buffer = new ArrayBuffer(samples * Float32Array.BYTES_PER_ELEMENT);
-  const curve = new Float32Array(buffer);
-  for (let i = 0; i < samples; i++) {
-    const x = (i * 2) / samples - 1;
-    curve[i] = ((1 + k) * x) / (1 + k * Math.abs(x));
-  }
-  return curve;
 }
 
 export function computeWaveformPeaks(channelData: Float32Array, bins = 600): number[] {

@@ -1,17 +1,21 @@
 import { useEffect, useRef, type PointerEvent, type RefObject } from 'react';
 import {
   AlertTriangle,
-  Eye,
+  Diamond,
   Pause,
   Play,
   Repeat,
   RotateCcw,
   RotateCw,
 } from 'lucide-react';
-import type { TrimRange } from '@shared/settings';
-import { clampTrimSeconds, formatTime } from '../utils/clientUtils';
+import type { TrimRange } from '@shared/effects';
+import {
+  clampTrimSeconds,
+  formatTime,
+  type KeyframeMarker,
+} from '../utils/clientUtils';
 
-interface WaveformPanelProps {
+interface MediaStageProps {
   mediaType: 'audio' | 'video';
   mediaUrl: string | null;
   videoRef: RefObject<HTMLVideoElement | null>;
@@ -21,10 +25,12 @@ interface WaveformPanelProps {
   maxDurationSeconds: number;
   currentTime: number;
   trim: TrimRange;
+  keyframes: KeyframeMarker[];
   isPlaying: boolean;
   isLooping: boolean;
   isComparingOriginal: boolean;
-  activePreset: string;
+  activeEffectName: string;
+  activeToolsCount: number;
   noticeMessage?: string;
   analyser: AnalyserNode | null;
   getPlaybackPosition: () => number;
@@ -33,12 +39,12 @@ interface WaveformPanelProps {
   onTrimChange: (nextTrim: TrimRange, commit: boolean) => void;
   onSetFirstWindowTrim: () => void;
   onToggleLoop: () => void;
-  onSetComparing: (comparing: boolean) => void;
+  onToggleKeyframe: () => void;
   onVideoLoadedMetadata: () => void;
   onVideoEnded: () => void;
 }
 
-export function WaveformPanel({
+export function MediaStage({
   mediaType,
   mediaUrl,
   videoRef,
@@ -48,10 +54,12 @@ export function WaveformPanel({
   maxDurationSeconds,
   currentTime,
   trim,
+  keyframes,
   isPlaying,
   isLooping,
   isComparingOriginal,
-  activePreset,
+  activeEffectName,
+  activeToolsCount,
   noticeMessage,
   analyser,
   getPlaybackPosition,
@@ -60,10 +68,10 @@ export function WaveformPanel({
   onTrimChange,
   onSetFirstWindowTrim,
   onToggleLoop,
-  onSetComparing,
+  onToggleKeyframe,
   onVideoLoadedMetadata,
   onVideoEnded,
-}: WaveformPanelProps) {
+}: MediaStageProps) {
   const waveCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const specCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const dragModeRef = useRef<'start' | 'end' | 'playhead' | null>(null);
@@ -72,20 +80,19 @@ export function WaveformPanel({
   const trimRef = useRef(trim);
   const peaksRef = useRef(peaks);
   const durationRef = useRef(duration);
+  const keyframesRef = useRef(keyframes);
   const isPlayingRef = useRef(isPlaying);
   const analyserRef = useRef(analyser);
 
   trimRef.current = trim;
   peaksRef.current = peaks;
   durationRef.current = duration;
+  keyframesRef.current = keyframes;
   isPlayingRef.current = isPlaying;
   analyserRef.current = analyser;
 
   useEffect(() => {
     let rafId = 0;
-
-    const getCssVar = (name: string) =>
-      getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
     const prepCanvas = (canvas: HTMLCanvasElement) => {
       const w = canvas.clientWidth;
@@ -123,39 +130,53 @@ export function WaveformPanel({
           const { ctx, w, h } = res;
           const pks = peaksRef.current;
           const n = pks.length;
-          const wsel = getCssVar('--wsel') || '#0fb58a';
-          const wave = getCssVar('--wave') || '#7b8397';
-          const acc2 = getCssVar('--acc2') || '#f0953a';
-          const ink = getCssVar('--ink') || '#14171f';
 
-          ctx.fillStyle = wsel;
-          ctx.globalAlpha = 0.09;
+          // Selected trim tint
+          ctx.fillStyle = '#00d2e6';
+          ctx.globalAlpha = 0.08;
           ctx.fillRect(startFrac * w, 0, Math.max(0, endFrac - startFrac) * w, h);
           ctx.globalAlpha = 1;
 
+          // Waveform bars
           for (let i = 2; i < w; i += 3) {
             const f = i / w;
             const p = pks[Math.floor(f * n)] ?? 0;
-            const bh = Math.max(3, p * h * 0.8);
-            ctx.fillStyle = f >= startFrac && f <= endFrac ? wsel : wave;
+            const bh = Math.max(3, p * h * 0.78);
+            ctx.fillStyle = f >= startFrac && f <= endFrac ? '#00d2e6' : '#424a5e';
             ctx.fillRect(i, (h - bh) / 2, 2, bh);
           }
 
-          ctx.fillStyle = acc2;
+          // Trim handles
+          ctx.fillStyle = '#ffb347';
           [startFrac * w, endFrac * w].forEach((px) => {
-            const clampedX = Math.max(8, Math.min(w - 8, px));
+            const clampedX = Math.max(7, Math.min(w - 7, px));
             ctx.fillRect(clampedX - 1.5, 0, 3, h);
             ctx.beginPath();
             if (typeof ctx.roundRect === 'function') {
-              ctx.roundRect(clampedX - 8, h / 2 - 14, 16, 28, 6);
+              ctx.roundRect(clampedX - 7, h / 2 - 12, 14, 24, 5);
             } else {
-              ctx.rect(clampedX - 8, h / 2 - 14, 16, 28);
+              ctx.rect(clampedX - 7, h / 2 - 12, 14, 24);
             }
             ctx.fill();
           });
 
+          // Keyframe cyan diamonds
+          for (const kf of keyframesRef.current) {
+            const kx = Math.max(6, Math.min(w - 6, (kf.time / dur) * w));
+            ctx.save();
+            ctx.translate(kx, 10);
+            ctx.rotate(Math.PI / 4);
+            ctx.fillStyle = '#00d2e6';
+            ctx.fillRect(-4, -4, 8, 8);
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 1.2;
+            ctx.strokeRect(-4, -4, 8, 8);
+            ctx.restore();
+          }
+
+          // Playhead
           const pp = Math.max(0, Math.min(w, (pos / dur) * w));
-          ctx.fillStyle = ink;
+          ctx.fillStyle = '#ffffff';
           ctx.fillRect(pp - 1, 0, 2, h);
         }
       }
@@ -170,7 +191,7 @@ export function WaveformPanel({
           if (an && isPlayingRef.current) {
             const data = new Uint8Array(an.frequencyBinCount);
             an.getByteFrequencyData(data);
-            ctx.fillStyle = getCssVar('--acc') || '#0fb58a';
+            ctx.fillStyle = '#00d2e6';
             ctx.globalAlpha = 0.85;
             for (let i = 0; i < 32; i++) {
               const v = (data[i] / 255) * h;
@@ -178,7 +199,7 @@ export function WaveformPanel({
             }
             ctx.globalAlpha = 1;
           } else {
-            ctx.fillStyle = getCssVar('--line') || '#dfe2ea';
+            ctx.fillStyle = '#272d3c';
             for (let i = 0; i < 32; i++) {
               ctx.fillRect(i * bw + 1, h - 2, Math.max(2, bw - 3), 2);
             }
@@ -246,57 +267,55 @@ export function WaveformPanel({
   const fileExceedsLimit = duration > maxDurationSeconds + 0.25;
 
   return (
-    <section className="rounded-2xl border border-[var(--line)] bg-[var(--pan)] p-4">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0">
-          <div className="truncate text-base font-bold text-[var(--ink)]">{fileName}</div>
-          <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-[var(--mut)]">
-            <span>
-              التأثير:{' '}
-              <strong className="text-[var(--ink)]">
-                {isComparingOriginal ? 'الصوت الأصلي (مقارنة)' : activePreset}
-              </strong>
+    <section
+      aria-label="منطقة المعاينة والموجة"
+      className="rounded-2xl border border-[var(--line)] bg-[var(--pan)] p-3"
+    >
+      <div className="flex items-center justify-between gap-2 text-xs">
+        <div className="min-w-0 flex-1 truncate font-bold text-[var(--ink)]">{fileName}</div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <span className="rounded-md bg-[var(--pan2)] px-2 py-0.5 text-[11px] font-bold text-[var(--acc)]">
+            {isComparingOriginal ? 'الأصلي (مقارنة)' : activeEffectName}
+          </span>
+          {activeToolsCount > 0 && (
+            <span className="font-mono-num rounded-md bg-[var(--acc-soft)] px-1.5 py-0.5 text-[11px] font-bold text-[var(--acc)]">
+              +{activeToolsCount}
             </span>
-            <span aria-hidden="true">·</span>
-            <span className="font-mono-num">المدة الكاملة {formatTime(duration)}</span>
-            <span aria-hidden="true">·</span>
-            <span className="font-mono-num text-[var(--acc)] font-bold">
-              المحدد {formatTime(selectedSpan)}
-            </span>
-          </div>
-          {noticeMessage && (
-            <p role="status" aria-live="polite" className="mt-1.5 text-xs font-bold text-[var(--acc)]">
-              {noticeMessage}
-            </p>
           )}
         </div>
       </div>
 
+      {noticeMessage && (
+        <p role="status" aria-live="polite" className="mt-1 text-[11px] font-bold text-[var(--acc)]">
+          {noticeMessage}
+        </p>
+      )}
+
       {fileExceedsLimit && (
         <div
           role="status"
-          className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--acc2)]/40 bg-[var(--acc2)]/10 px-3 py-2.5 text-xs text-[var(--ink)]"
+          className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--acc2)]/40 bg-[var(--acc2)]/10 px-2.5 py-2 text-[11px] text-[var(--ink)]"
         >
-          <div className="flex items-start gap-2">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--acc2)]" aria-hidden="true" />
+          <div className="flex items-center gap-1.5">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[var(--acc2)]" aria-hidden="true" />
             <span>
-              مدة الملف ({formatTime(duration)}) تتجاوز الحد الأقصى للتصدير ({maxDurationSeconds} ثانية). حرّك مقبضي القص لتحديد جزء لا يتجاوز {maxDurationSeconds} ثانية ليقوم الخادم بقصه وتصديره بدقة.
+              المدة ({formatTime(duration)}) تتجاوز {maxDurationSeconds} ثانية. حدد مقطعاً للتصدير.
             </span>
           </div>
           {exceedsMaxExport && (
             <button
               type="button"
               onClick={onSetFirstWindowTrim}
-              className="min-h-[36px] shrink-0 rounded-lg bg-[var(--acc2)] px-3 text-xs font-bold text-[#14171f]"
+              className="min-h-[30px] shrink-0 rounded-lg bg-[var(--acc2)] px-2.5 text-[11px] font-bold text-[#14171f]"
             >
-              تحديد أول {maxDurationSeconds} ثانية
+              تحديد أول {maxDurationSeconds}ث
             </button>
           )}
         </div>
       )}
 
       {mediaType === 'video' && mediaUrl && (
-        <div className="mt-3 overflow-hidden rounded-xl border border-[var(--line)] bg-black">
+        <div className="mt-2 overflow-hidden rounded-xl border border-[var(--line)] bg-black">
           <video
             ref={videoRef}
             src={mediaUrl}
@@ -305,7 +324,7 @@ export function WaveformPanel({
             onLoadedMetadata={onVideoLoadedMetadata}
             onEnded={onVideoEnded}
             onClick={onTogglePlay}
-            className="mx-auto max-h-[240px] w-full cursor-pointer object-contain"
+            className="mx-auto max-h-[176px] w-full cursor-pointer object-contain sm:max-h-[200px]"
             aria-label="مشغل معاينة الفيديو بالمؤثرات"
           />
         </div>
@@ -319,15 +338,15 @@ export function WaveformPanel({
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
-        className="mt-3 block h-[116px] w-full cursor-pointer touch-none rounded-xl bg-[var(--pan2)]"
+        className="mt-2 block h-[82px] w-full cursor-pointer touch-none rounded-xl bg-[#0c0f15]"
       />
 
       <div
         dir="ltr"
-        className="font-mono-num mt-2 flex items-center justify-between text-xs text-[var(--mut)]"
+        className="font-mono-num mt-1.5 flex items-center justify-between text-[11px] text-[var(--mut)]"
       >
         <span ref={curSpanRef}>{formatTime(currentTime)}</span>
-        <span className="text-[var(--acc)] font-semibold">
+        <span className="font-bold text-[var(--acc)]">
           {formatTime(trim.start)} — {formatTime(trim.end)}
         </span>
         <span>{formatTime(duration)}</span>
@@ -337,80 +356,92 @@ export function WaveformPanel({
         ref={specCanvasRef}
         data-testid="spectrum-canvas"
         aria-hidden="true"
-        className="mt-2.5 block h-9 w-full"
+        className="mt-1.5 block h-5 w-full"
       />
 
-      <div className="mt-3 flex flex-wrap items-center justify-center gap-2.5">
-        <button
-          type="button"
-          onClick={() => onSeek(getPlaybackPosition() - 5)}
-          aria-label="تأخير 5 ثوانٍ"
-          className="grid min-h-[44px] min-w-[44px] h-11 w-11 place-items-center rounded-full bg-[var(--pan2)] text-[var(--ink)] transition-transform active:scale-95 focus-visible:outline-3 focus-visible:outline-[var(--acc2)] focus-visible:outline-offset-2"
-        >
-          <RotateCcw className="h-5 w-5" aria-hidden="true" />
-        </button>
-
-        <button
-          type="button"
-          onClick={onTogglePlay}
-          aria-label={isPlaying ? 'إيقاف مؤقت' : 'تشغيل'}
-          className="grid h-14 w-14 place-items-center rounded-full bg-[var(--acc)] text-[var(--on)] transition-transform hover:opacity-95 active:scale-95 focus-visible:outline-3 focus-visible:outline-[var(--acc2)] focus-visible:outline-offset-2"
-        >
-          {isPlaying ? (
-            <Pause className="h-6 w-6 fill-current" aria-hidden="true" />
-          ) : (
-            <Play className="h-6 w-6 fill-current translate-x-0.5" aria-hidden="true" />
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => onSeek(getPlaybackPosition() + 5)}
-          aria-label="تقديم 5 ثوانٍ"
-          className="grid min-h-[44px] min-w-[44px] h-11 w-11 place-items-center rounded-full bg-[var(--pan2)] text-[var(--ink)] transition-transform active:scale-95 focus-visible:outline-3 focus-visible:outline-[var(--acc2)] focus-visible:outline-offset-2"
-        >
-          <RotateCw className="h-5 w-5" aria-hidden="true" />
-        </button>
-
+      {/* Compact transport row + Keyframe marker button */}
+      <div className="mt-2 flex items-center justify-between gap-2">
         <button
           type="button"
           onClick={onToggleLoop}
           aria-pressed={isLooping}
           aria-label={isLooping ? 'إيقاف التكرار' : 'تفعيل التكرار'}
-          className={`grid min-h-[44px] min-w-[44px] h-11 w-11 place-items-center rounded-full transition-colors focus-visible:outline-3 focus-visible:outline-[var(--acc2)] focus-visible:outline-offset-2 ${
+          className={`grid h-10 w-10 place-items-center rounded-full transition-colors ${
             isLooping
-              ? 'bg-[var(--acc-soft)] text-[var(--acc)] ring-2 ring-[var(--acc)]'
+              ? 'bg-[var(--acc-soft)] text-[var(--acc)] ring-1 ring-[var(--acc)]'
               : 'bg-[var(--pan2)] text-[var(--mut)] hover:text-[var(--ink)]'
           }`}
         >
           <Repeat className="h-4 w-4" aria-hidden="true" />
         </button>
 
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onSeek(getPlaybackPosition() - 5)}
+            aria-label="تأخير 5 ثوانٍ"
+            className="grid h-10 w-10 place-items-center rounded-full bg-[var(--pan2)] text-[var(--ink)] transition-transform active:scale-95"
+          >
+            <RotateCcw className="h-4 w-4" aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            onClick={onTogglePlay}
+            aria-label={isPlaying ? 'إيقاف مؤقت' : 'تشغيل'}
+            className="grid h-11 w-11 place-items-center rounded-full bg-[var(--acc)] text-[var(--on)] shadow-md transition-transform active:scale-95"
+          >
+            {isPlaying ? (
+              <Pause className="h-5 w-5 fill-current" aria-hidden="true" />
+            ) : (
+              <Play className="h-5 w-5 fill-current translate-x-0.5" aria-hidden="true" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onSeek(getPlaybackPosition() + 5)}
+            aria-label="تقديم 5 ثوانٍ"
+            className="grid h-10 w-10 place-items-center rounded-full bg-[var(--pan2)] text-[var(--ink)] transition-transform active:scale-95"
+          >
+            <RotateCw className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+
         <button
           type="button"
-          aria-pressed={isComparingOriginal}
-          aria-label="مقارنة بين الصوت الأصلي والمعالج بضغطة مستمرة"
-          onPointerDown={() => onSetComparing(true)}
-          onPointerUp={() => onSetComparing(false)}
-          onPointerLeave={() => onSetComparing(false)}
-          onPointerCancel={() => onSetComparing(false)}
-          onKeyDown={(e) => {
-            if (e.key === ' ' || e.key === 'Enter') {
-              e.preventDefault();
-              onSetComparing(true);
-            }
-          }}
-          onKeyUp={() => onSetComparing(false)}
-          className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-full px-4 text-xs font-bold transition-colors select-none focus-visible:outline-3 focus-visible:outline-[var(--acc2)] focus-visible:outline-offset-2 ${
-            isComparingOriginal
-              ? 'bg-[var(--acc2)] text-[#14171f]'
-              : 'bg-[var(--pan2)] text-[var(--ink)] hover:opacity-90'
+          onClick={onToggleKeyframe}
+          aria-label="إضافة أو إزالة إطار مفتاحي عند الموضع الحالي"
+          title="إطار مفتاحي"
+          className={`inline-flex h-10 items-center gap-1 rounded-full px-3 text-[11px] font-bold transition-colors ${
+            keyframes.length > 0
+              ? 'bg-[var(--acc-soft)] text-[var(--acc)] ring-1 ring-[var(--acc)]/50'
+              : 'bg-[var(--pan2)] text-[var(--mut)] hover:text-[var(--ink)]'
           }`}
         >
-          <Eye className="h-4 w-4" aria-hidden="true" />
-          <span>{isComparingOriginal ? 'الأصلي الآن' : 'مقارنة'}</span>
+          <Diamond className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>إطار</span>
+          {keyframes.length > 0 && (
+            <span className="font-mono-num text-[10px]">({keyframes.length})</span>
+          )}
         </button>
       </div>
+
+      {keyframes.length > 0 && (
+        <div className="mt-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-0.5">
+          {keyframes.map((kf) => (
+            <button
+              key={kf.id}
+              type="button"
+              onClick={() => onSeek(kf.time)}
+              className="font-mono-num inline-flex shrink-0 items-center gap-1 rounded-md bg-[var(--pan2)] px-2 py-0.5 text-[10px] font-bold text-[var(--acc)] hover:bg-[var(--tile-hover)]"
+            >
+              <Diamond className="h-2.5 w-2.5 fill-current" aria-hidden="true" />
+              <span>{formatTime(kf.time)}</span>
+            </button>
+          ))}
+        </div>
+      )}
     </section>
   );
 }

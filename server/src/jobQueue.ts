@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import ffmpeg from 'fluent-ffmpeg';
-import type { EffectSettings, ExportFormat, Mp3Bitrate } from '../../shared/settings';
+import type { ExportFormat, Mp3Bitrate, StudioJobPayload } from '../../shared/effects';
 import { serverConfig } from './config';
 import { buildFfmpegAudioGraph } from './filterBuilder';
 import type { MediaProbeResult } from './probe';
@@ -24,7 +24,7 @@ export interface JobRecord {
   jobDir: string;
   inputPath: string;
   outputPath: string;
-  settings: EffectSettings;
+  payload: StudioJobPayload;
   probe: MediaProbeResult;
   createdAt: number;
   finishedAt: number | null;
@@ -60,7 +60,6 @@ function parseTimemarkSeconds(timemark: string | undefined): number {
 
 function decodeMulterOriginalName(raw: string): string {
   if (!raw) return '';
-  // Multer/busboy often decodes UTF-8 multipart filenames as latin1 (bytes <= 0xff)
   if (/^[\u0000-\u00ff]+$/.test(raw)) {
     const decoded = Buffer.from(raw, 'latin1').toString('utf8');
     if (!decoded.includes('\ufffd')) {
@@ -108,16 +107,14 @@ export class JobQueueManager {
     inputPath: string;
     originalName: string;
     probe: MediaProbeResult;
-    settings: EffectSettings;
-    outputFormat: ExportFormat;
-    mp3Bitrate: Mp3Bitrate;
+    payload: StudioJobPayload;
   }): JobRecord {
     const effectiveFormat: ExportFormat =
-      params.probe.mediaType === 'video' && params.outputFormat === 'mp4'
+      params.probe.mediaType === 'video' && params.payload.format === 'mp4'
         ? 'mp4'
-        : params.outputFormat === 'mp4'
+        : params.payload.format === 'mp4'
           ? 'mp3'
-          : params.outputFormat;
+          : params.payload.format;
 
     const outputPath = path.join(params.jobDir, `output.${effectiveFormat}`);
     const baseName = sanitizeDisplayBase(params.originalName);
@@ -129,12 +126,12 @@ export class JobQueueManager {
       error: null,
       mediaType: params.probe.mediaType,
       outputFormat: effectiveFormat,
-      mp3Bitrate: params.mp3Bitrate,
+      mp3Bitrate: params.payload.mp3Bitrate,
       downloadName: `${baseName}-صدى.${effectiveFormat}`,
       jobDir: params.jobDir,
       inputPath: params.inputPath,
       outputPath,
-      settings: params.settings,
+      payload: params.payload,
       probe: params.probe,
       createdAt: Date.now(),
       finishedAt: null,
@@ -195,7 +192,7 @@ export class JobQueueManager {
 
     const isVideoOutput = job.mediaType === 'video' && job.outputFormat === 'mp4';
     const graph = buildFfmpegAudioGraph({
-      settings: job.settings,
+      payload: job.payload,
       sampleRate: job.probe.sampleRate,
       inputDuration: job.probe.duration,
       supportsRubberband: serverConfig.supportsRubberband,
@@ -319,7 +316,6 @@ export class JobQueueManager {
         job.status = 'done';
         job.progress = 100;
         job.finishedAt = Date.now();
-        // Remove raw input file immediately once output succeeds to save disk space
         await fs.rm(job.inputPath, { force: true }).catch(() => undefined);
       }
     } catch (err) {

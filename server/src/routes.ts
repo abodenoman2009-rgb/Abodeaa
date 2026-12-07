@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import multer from 'multer';
-import { JobOptionsSchema } from '../../shared/settings';
+import { StudioJobPayloadSchema } from '../../shared/effects';
 import { serverConfig } from './config';
 import { isValidUuid, jobQueue } from './jobQueue';
 import { MediaProbeError, probeMediaFile } from './probe';
@@ -123,24 +123,24 @@ export function createApiRouter(): express.Router {
           return;
         }
 
-        const parsed = JobOptionsSchema.safeParse(jsonBody);
+        const parsed = StudioJobPayloadSchema.safeParse(jsonBody);
         if (!parsed.success) {
           await cleanupUpload();
           const firstIssue = parsed.error.issues[0];
           res.status(400).json({
-            error: `بعض قيم الإعدادات خارج النطاق المسموح (${firstIssue?.path.join('.') || 'settings'}).`,
+            error: `بعض قيم الإعدادات خارج النطاق المسموح (${firstIssue?.path.join('.') || 'payload'}).`,
           });
           return;
         }
 
         const probe = await probeMediaFile(uploadedFile.path);
-        const settings = parsed.data.settings;
+        const payload = parsed.data;
 
         // Enforce MAX_DURATION_SECONDS cleanly on selected trim span
-        const clampedStart = Math.max(0, Math.min(settings.trim.start, Math.max(0, probe.duration - 0.1)));
+        const clampedStart = Math.max(0, Math.min(payload.trim.start, Math.max(0, probe.duration - 0.1)));
         const clampedEnd = Math.max(
           clampedStart + 0.05,
-          Math.min(settings.trim.end, probe.duration)
+          Math.min(payload.trim.end, probe.duration)
         );
         const selectedSpan = clampedEnd - clampedStart;
 
@@ -152,8 +152,8 @@ export function createApiRouter(): express.Router {
           return;
         }
 
-        const normalizedSettings = {
-          ...settings,
+        const normalizedPayload = {
+          ...payload,
           trim: { start: clampedStart, end: clampedEnd },
         };
 
@@ -163,9 +163,7 @@ export function createApiRouter(): express.Router {
           inputPath: uploadedFile.path,
           originalName: uploadedFile.originalname,
           probe,
-          settings: normalizedSettings,
-          outputFormat: parsed.data.format,
-          mp3Bitrate: parsed.data.mp3Bitrate,
+          payload: normalizedPayload,
         });
 
         res.status(202).json({
