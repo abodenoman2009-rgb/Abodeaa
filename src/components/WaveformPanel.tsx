@@ -12,6 +12,7 @@ interface WaveformPanelProps {
   isPlaying: boolean;
   isLooping: boolean;
   activePreset: string;
+  noticeMessage?: string;
   analyser: AnalyserNode | null;
   getPlaybackPosition: () => number;
   onTogglePlay: () => void;
@@ -30,6 +31,7 @@ export function WaveformPanel({
   isPlaying,
   isLooping,
   activePreset,
+  noticeMessage,
   analyser,
   getPlaybackPosition,
   onTogglePlay,
@@ -226,6 +228,11 @@ export function WaveformPanel({
             <span aria-hidden="true">·</span>
             <span className="font-mono-num">المدة {formatTime(duration)}</span>
           </div>
+          {noticeMessage && (
+            <p role="status" aria-live="polite" className="mt-1 text-xs font-bold text-[var(--acc)]">
+              {noticeMessage}
+            </p>
+          )}
         </div>
 
         {isTrimmed && (

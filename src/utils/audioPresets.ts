@@ -209,9 +209,55 @@ export function clampSelection(range: TrimRange, handle: 'start' | 'end', nextFr
   };
 }
 
-export function buildExportFilename(originalName: string, ext: 'mp3' | 'wav'): string {
+export function buildExportFilename(originalName: string, ext: 'mp3' | 'wav' | 'm4a'): string {
   const base = (originalName || 'audio').replace(/\.[^.]+$/, '').trim() || 'audio';
   return `${base}-صدى.${ext}`;
+}
+
+const VIDEO_EXTENSIONS = new Set([
+  'mp4',
+  'mov',
+  'm4v',
+  'webm',
+  'mkv',
+  'avi',
+  '3gp',
+  '3g2',
+  'ogv',
+  'ts',
+  'mts',
+  'm2ts',
+  'flv',
+  'wmv',
+  'mpg',
+  'mpeg',
+]);
+
+export function isVideoFile(file: { name: string; type?: string }): boolean {
+  const mime = (file.type || '').toLowerCase();
+  if (mime.startsWith('video/')) return true;
+  if (mime.startsWith('audio/')) return false;
+  const ext = (file.name.split('.').pop() || '').toLowerCase();
+  return VIDEO_EXTENSIONS.has(ext);
+}
+
+export function buildExtractedAudioName(videoName: string): string {
+  const base = (videoName || 'فيديو').replace(/\.[^.]+$/, '').trim() || 'فيديو';
+  return `${base} (صوت مستخرج).wav`;
+}
+
+export function detectNoAudioFromLogs(logs: string[]): boolean {
+  const combined = logs.join('\n').toLowerCase();
+  if (
+    combined.includes('matches no streams') ||
+    combined.includes('does not contain any stream') ||
+    combined.includes('no audio')
+  ) {
+    return true;
+  }
+  const hasInputMetadata = combined.includes('input #0');
+  const hasAudioStream = /stream #\d+:\d+.*audio:/i.test(combined);
+  return hasInputMetadata && !hasAudioStream;
 }
 
 export function encodeWavBytes(

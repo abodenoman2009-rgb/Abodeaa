@@ -66,7 +66,7 @@ export interface EqBandConfig {
   name: string;
 }
 
-export type ExportFormat = 'mp3' | 'wav';
+export type ExportFormat = 'mp3' | 'wav' | 'm4a';
 
 export interface TrimRange {
   start: number; // 0..1 normalized

@@ -5,6 +5,7 @@ import {
   buildDistortionCurve,
   encodeWavBytes,
 } from './audioPresets';
+import { encodeM4aWithFfmpeg } from './videoExtractor';
 
 export interface AudioGraphHandle {
   input: AudioNode;
@@ -307,6 +308,10 @@ export async function encodeAudioToBlob(
     return new Blob([arrayBuffer], { type: 'audio/wav' });
   }
 
+  if (format === 'm4a') {
+    return encodeM4aWithFfmpeg(audioBuffer, onProgress);
+  }
+
   const encoder = new Mp3Encoder(2, sampleRate, 192);
   const left16 = floatToInt16(leftFloat);
   const right16 = floatToInt16(rightFloat);
@@ -368,11 +373,18 @@ export async function renderAndExportAudio(
   src.start(0, startSec, span);
 
   const rendered = await offlineCtx.startRendering();
-  onStageProgress(40, format === 'mp3' ? 'جارٍ ترميز MP3...' : 'جارٍ تجهيز WAV...');
+  const stageMsg =
+    format === 'mp3'
+      ? 'جارٍ ترميز MP3...'
+      : format === 'm4a'
+        ? 'جارٍ ترميز M4A...'
+        : 'جارٍ تجهيز WAV...';
+
+  onStageProgress(40, stageMsg);
   await new Promise((r) => setTimeout(r, 20));
 
   const blob = await encodeAudioToBlob(rendered, format, (fraction) => {
-    onStageProgress(40 + fraction * 60, format === 'mp3' ? 'جارٍ ترميز MP3...' : 'جارٍ تجهيز WAV...');
+    onStageProgress(40 + fraction * 60, stageMsg);
   });
 
   onStageProgress(100, 'تم تجهيز الملف.');

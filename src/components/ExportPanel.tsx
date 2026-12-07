@@ -38,30 +38,42 @@ export function ExportPanel({
         يُحفظ الجزء المحدد ({formatTime(selectedDuration)}) بكل التأثيرات على جهازك
       </p>
 
-      <div className="mb-4 flex gap-2" role="group" aria-label="صيغة الملف">
+      <div className="mb-4 grid grid-cols-3 gap-2" role="group" aria-label="صيغة الملف">
         <button
           type="button"
           aria-pressed={format === 'mp3'}
           onClick={() => onSelectFormat('mp3')}
-          className={`flex-1 min-h-[44px] rounded-xl border-2 px-3 text-sm font-bold transition-colors whitespace-nowrap focus-visible:outline-3 focus-visible:outline-[var(--acc2)] focus-visible:outline-offset-2 ${
+          className={`min-h-[44px] rounded-xl border-2 px-2 text-sm font-bold transition-colors whitespace-nowrap focus-visible:outline-3 focus-visible:outline-[var(--acc2)] focus-visible:outline-offset-2 ${
             format === 'mp3'
               ? 'border-[var(--acc)] bg-[var(--acc-soft)] text-[var(--ink)]'
               : 'border-transparent bg-[var(--pan2)] text-[var(--mut)] hover:text-[var(--ink)]'
           }`}
         >
-          MP3 · 192kbps
+          MP3 · 192k
         </button>
         <button
           type="button"
           aria-pressed={format === 'wav'}
           onClick={() => onSelectFormat('wav')}
-          className={`flex-1 min-h-[44px] rounded-xl border-2 px-3 text-sm font-bold transition-colors whitespace-nowrap focus-visible:outline-3 focus-visible:outline-[var(--acc2)] focus-visible:outline-offset-2 ${
+          className={`min-h-[44px] rounded-xl border-2 px-2 text-sm font-bold transition-colors whitespace-nowrap focus-visible:outline-3 focus-visible:outline-[var(--acc2)] focus-visible:outline-offset-2 ${
             format === 'wav'
               ? 'border-[var(--acc)] bg-[var(--acc-soft)] text-[var(--ink)]'
               : 'border-transparent bg-[var(--pan2)] text-[var(--mut)] hover:text-[var(--ink)]'
           }`}
         >
-          WAV · غير مضغوط
+          WAV · خام
+        </button>
+        <button
+          type="button"
+          aria-pressed={format === 'm4a'}
+          onClick={() => onSelectFormat('m4a')}
+          className={`min-h-[44px] rounded-xl border-2 px-2 text-sm font-bold transition-colors whitespace-nowrap focus-visible:outline-3 focus-visible:outline-[var(--acc2)] focus-visible:outline-offset-2 ${
+            format === 'm4a'
+              ? 'border-[var(--acc)] bg-[var(--acc-soft)] text-[var(--ink)]'
+              : 'border-transparent bg-[var(--pan2)] text-[var(--mut)] hover:text-[var(--ink)]'
+          }`}
+        >
+          M4A · AAC
         </button>
       </div>
 
@@ -77,7 +89,9 @@ export function ExportPanel({
             ? 'جارٍ التجهيز...'
             : format === 'mp3'
               ? 'تجهيز وحفظ MP3'
-              : 'تجهيز وحفظ WAV'}
+              : format === 'm4a'
+                ? 'تجهيز وحفظ M4A'
+                : 'تجهيز وحفظ WAV'}
         </span>
       </button>
 

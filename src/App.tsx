@@ -14,6 +14,7 @@ import {
   buildExportFilename,
   cloneSettings,
   computeWaveformPeaks,
+  isVideoFile,
 } from './utils/audioPresets';
 import {
   createAudioGraph,
@@ -22,6 +23,10 @@ import {
   scheduleFades,
   type AudioGraphHandle,
 } from './utils/audioEngine';
+import {
+  VideoExtractionError,
+  extractAudioFromVideo,
+} from './utils/videoExtractor';
 import { Header } from './components/Header';
 import { HeroUpload } from './components/HeroUpload';
 import { WaveformPanel } from './components/WaveformPanel';
@@ -61,6 +66,8 @@ export default function App() {
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [isLooping, setIsLooping] = useState<boolean>(false);
   const [heroMessage, setHeroMessage] = useState<string>('');
+  const [extractProgress, setExtractProgress] = useState<number | null>(null);
+  const [studioNotice, setStudioNotice] = useState<string>('');
   const [isBusy, setIsBusy] = useState<boolean>(false);
 
   // Recording state
@@ -272,18 +279,54 @@ export default function App() {
       setExportMessage('');
       setDownloadUrl(null);
       setHeroMessage('');
+      setExtractProgress(null);
     },
     [pausePlayback]
   );
 
   const handleSelectFile = async (file: File) => {
-    setHeroMessage('جارٍ قراءة الملف...');
     setIsBusy(true);
+    setStudioNotice('');
+
+    if (isVideoFile(file)) {
+      setExtractProgress(5);
+      setHeroMessage('جارٍ فحص الفيديو...');
+      try {
+        const ctx = ensureAudioContext();
+        const { audioBuffer: extracted, extractedName } = await extractAudioFromVideo(
+          file,
+          ctx,
+          (pct, msg) => {
+            setExtractProgress(pct);
+            setHeroMessage(msg);
+          }
+        );
+        setExtractProgress(100);
+        setHeroMessage('تم استخراج الصوت بنجاح');
+        await new Promise((r) => setTimeout(r, 250));
+        loadDecodedBuffer(extracted, extractedName);
+        setStudioNotice('تم استخراج الصوت من الفيديو بنجاح');
+      } catch (err) {
+        setExtractProgress(null);
+        if (err instanceof VideoExtractionError) {
+          setHeroMessage(err.message);
+        } else {
+          setHeroMessage('تعذر استخراج الصوت من الفيديو. جرّب صيغة MP4 أو MOV أو WebM.');
+        }
+      } finally {
+        setIsBusy(false);
+      }
+      return;
+    }
+
+    setExtractProgress(null);
+    setHeroMessage('جارٍ قراءة الملف...');
     try {
       const ctx = ensureAudioContext();
       const arrayBuffer = await file.arrayBuffer();
       const decoded = await ctx.decodeAudioData(arrayBuffer);
       loadDecodedBuffer(decoded, file.name);
+      setStudioNotice('');
     } catch {
       setHeroMessage('تعذر قراءة الملف. جرّب MP3 أو WAV أو M4A.');
     } finally {
@@ -442,6 +485,8 @@ export default function App() {
     setPeaks([]);
     setFileName('');
     setHeroMessage('');
+    setExtractProgress(null);
+    setStudioNotice('');
     setExportProgress(0);
     setExportMessage('');
     if (downloadUrlRef.current) {
@@ -532,6 +577,7 @@ export default function App() {
             isRecording={isRecording}
             recordingSeconds={recordingSeconds}
             statusMessage={heroMessage}
+            extractProgress={extractProgress}
             isBusy={isBusy}
             onSelectFile={handleSelectFile}
             onToggleRecord={handleToggleRecord}
@@ -549,6 +595,7 @@ export default function App() {
                 isPlaying={isPlaying}
                 isLooping={isLooping}
                 activePreset={activePreset}
+                noticeMessage={studioNotice}
                 analyser={analyserRef.current}
                 getPlaybackPosition={getPlaybackPosition}
                 onTogglePlay={() => (isPlaying ? pausePlayback() : startPlayback())}

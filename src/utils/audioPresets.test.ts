@@ -6,11 +6,14 @@ import {
   applyPresetToSettings,
   buildDistortionCurve,
   buildExportFilename,
+  buildExtractedAudioName,
   clampSelection,
   computeWaveformPeaks,
+  detectNoAudioFromLogs,
   encodeWavBytes,
   formatParamValue,
   formatTime,
+  isVideoFile,
 } from './audioPresets';
 
 test('PRESETS includes all 27 presets starting with الأصلي', () => {
@@ -98,4 +101,39 @@ test('encodeWavBytes writes valid RIFF/WAVE PCM header and byte size', () => {
   assert.equal(ascii, 'RIFF');
   const wave = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]);
   assert.equal(wave, 'WAVE');
+});
+
+test('isVideoFile detects video MIME types and extensions without misclassifying audio', () => {
+  assert.equal(isVideoFile({ name: 'clip.mp4', type: 'video/mp4' }), true);
+  assert.equal(isVideoFile({ name: 'IMG_1234.MOV', type: 'video/quicktime' }), true);
+  assert.equal(isVideoFile({ name: 'movie.mkv', type: '' }), true);
+  assert.equal(isVideoFile({ name: 'voice.mp3', type: 'audio/mpeg' }), false);
+  assert.equal(isVideoFile({ name: 'song.m4a', type: 'audio/mp4' }), false);
+  assert.equal(isVideoFile({ name: 'audio.wav', type: '' }), false);
+});
+
+test('buildExtractedAudioName and buildExportFilename handle video names cleanly', () => {
+  const extracted = buildExtractedAudioName('رحلة الصيف.mov');
+  assert.equal(extracted, 'رحلة الصيف (صوت مستخرج).wav');
+  assert.equal(buildExportFilename(extracted, 'mp3'), 'رحلة الصيف (صوت مستخرج)-صدى.mp3');
+  assert.equal(buildExportFilename(extracted, 'm4a'), 'رحلة الصيف (صوت مستخرج)-صدى.m4a');
+});
+
+test('detectNoAudioFromLogs accurately identifies video-only streams', () => {
+  assert.equal(
+    detectNoAudioFromLogs([
+      'Input #0, mov,mp4,m4a,3gp,3g2,mj2, from "silent.mp4":',
+      'Stream #0:0[0x1](und): Video: h264',
+      "Stream map '0:a:0' matches no streams.",
+    ]),
+    true
+  );
+  assert.equal(
+    detectNoAudioFromLogs([
+      'Input #0, mov,mp4,m4a,3gp,3g2,mj2, from "clip.mp4":',
+      'Stream #0:0: Video: h264',
+      'Stream #0:1: Audio: aac, 44100 Hz, stereo',
+    ]),
+    false
+  );
 });
