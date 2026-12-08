@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { serverConfig } from './config';
+import { serverConfig } from './config.ts';
 
 const execFileAsync = promisify(execFile);
 

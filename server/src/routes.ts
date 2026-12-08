@@ -4,10 +4,10 @@ import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import multer from 'multer';
-import { StudioJobPayloadSchema } from '../../shared/effects';
-import { serverConfig } from './config';
-import { isValidUuid, jobQueue } from './jobQueue';
-import { MediaProbeError, probeMediaFile } from './probe';
+import { StudioJobPayloadSchema } from '../../shared/effects.ts';
+import { serverConfig } from './config.ts';
+import { isValidUuid, jobQueue } from './jobQueue.ts';
+import { MediaProbeError, probeMediaFile } from './probe.ts';
 
 interface MulterRequestWithJob extends Request {
   allocatedJob?: { jobId: string; jobDir: string };

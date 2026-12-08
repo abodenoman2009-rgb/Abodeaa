@@ -2,10 +2,10 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import ffmpeg from 'fluent-ffmpeg';
-import type { ExportFormat, Mp3Bitrate, StudioJobPayload } from '../../shared/effects';
-import { serverConfig } from './config';
-import { buildFfmpegAudioGraph } from './filterBuilder';
-import type { MediaProbeResult } from './probe';
+import type { ExportFormat, Mp3Bitrate, StudioJobPayload } from '../../shared/effects.ts';
+import { serverConfig } from './config.ts';
+import { buildFfmpegAudioGraph } from './filterBuilder.ts';
+import type { MediaProbeResult } from './probe.ts';
 
 ffmpeg.setFfmpegPath(serverConfig.ffmpegPath);
 ffmpeg.setFfprobePath(serverConfig.ffprobePath);
@@ -83,10 +83,41 @@ export class JobQueueManager {
   private cleanupTimer: ReturnType<typeof setInterval>;
 
   constructor() {
+    void this.cleanupOrphanedTempDirs();
     this.cleanupTimer = setInterval(() => {
       void this.cleanupExpiredJobs();
+      void this.cleanupOrphanedTempDirs();
     }, 60 * 1000);
     this.cleanupTimer.unref?.();
+  }
+
+  async shutdown(): Promise<void> {
+    clearInterval(this.cleanupTimer);
+    const activeIds = Array.from(this.jobs.keys());
+    await Promise.all(activeIds.map((id) => this.deleteJob(id)));
+  }
+
+  async cleanupOrphanedTempDirs(): Promise<void> {
+    try {
+      const entries = await fs.readdir(serverConfig.tempBaseDir, { withFileTypes: true });
+      const maxAgeMs = serverConfig.jobRetentionMinutes * 60 * 1000;
+      const now = Date.now();
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        if (this.jobs.has(entry.name)) continue;
+        const dirPath = path.join(serverConfig.tempBaseDir, entry.name);
+        try {
+          const st = await fs.stat(dirPath);
+          if (now - st.mtimeMs > maxAgeMs) {
+            await fs.rm(dirPath, { recursive: true, force: true });
+          }
+        } catch {
+          // ignore concurrent deletion
+        }
+      }
+    } catch {
+      // tempBaseDir may not exist yet
+    }
   }
 
   async ensureBaseDir(): Promise<void> {

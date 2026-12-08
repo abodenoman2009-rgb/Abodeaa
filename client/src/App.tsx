@@ -38,6 +38,7 @@ import { AdjustSheet } from './components/AdjustSheet';
 import { EditorWorkspace } from './components/EditorWorkspace';
 import { HeroUpload } from './components/HeroUpload';
 import { MediaStage } from './components/MediaStage';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import { TopBar } from './components/TopBar';
 
 const ExportModal = lazy(() =>
@@ -1364,6 +1365,8 @@ export default function App() {
           />
         </Suspense>
       )}
+
+      <OfflineIndicator />
     </div>
   );
 }

@@ -1,5 +1,6 @@
 import { Eye, Redo2, Search, Undo2, Waves, X } from 'lucide-react';
 import type { ExportFormat, Mp3Bitrate } from '@shared/effects';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface TopBarProps {
   hasMedia: boolean;
@@ -61,7 +62,10 @@ export function TopBar({
               ستوديو صدى
             </span>
           </div>
-          <span className="text-xs font-bold text-[var(--mut)]">محرر الصوت والفيديو</span>
+          <div className="flex items-center gap-2">
+            <PWAInstallButton />
+            <span className="text-xs font-bold text-[var(--mut)]">محرر الصوت والفيديو</span>
+          </div>
         </div>
       </header>
     );

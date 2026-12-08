@@ -5,7 +5,7 @@ import {
   getDefaultParamsFor,
   type FfmpegBuildCtx,
   type StudioJobPayload,
-} from '../../shared/effects';
+} from '../../shared/effects.ts';
 
 export interface FilterBuildInput {
   payload: StudioJobPayload;

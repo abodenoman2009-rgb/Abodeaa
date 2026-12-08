@@ -58,7 +58,7 @@ export const serverConfig = {
   maxConcurrentJobs: parsePositiveInt(process.env.MAX_CONCURRENT_JOBS, 2),
   jobTimeoutSeconds: parsePositiveInt(process.env.JOB_TIMEOUT_SECONDS, 240),
   jobRetentionMinutes: parsePositiveInt(process.env.JOB_RETENTION_MINUTES, 30),
-  rateLimitMaxUploadsPerHour: parsePositiveInt(process.env.RATE_LIMIT_MAX_UPLOADS_PER_HOUR, 10),
+  rateLimitMaxUploadsPerHour: parsePositiveInt(process.env.RATE_LIMIT_MAX_UPLOADS_PER_HOUR, 30),
   corsOrigins,
   ffmpegPath,
   ffprobePath,
