@@ -259,6 +259,8 @@ export class JobQueueManager {
 
           if (job.outputFormat === 'mp3') {
             command.audioCodec('libmp3lame').audioBitrate(`${job.mp3Bitrate}k`);
+          } else if (job.outputFormat === 'm4a') {
+            command.audioCodec('aac').audioBitrate('192k').outputOptions(['-movflags', '+faststart']);
           } else {
             command.audioCodec('pcm_s16le');
           }

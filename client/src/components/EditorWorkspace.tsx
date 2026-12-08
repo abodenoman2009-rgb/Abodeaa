@@ -1,12 +1,15 @@
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   Bookmark,
   Check,
   Gem,
+  Layers,
+  Plus,
   Scissors,
   Search,
   SlidersHorizontal,
   Sparkles,
+  Trash2,
   Wrench,
   X,
 } from 'lucide-react';
@@ -17,11 +20,12 @@ import {
   type EffectDefinition,
   type TrimRange,
 } from '@shared/effects';
-import { formatTime, type EditorTabId } from '../utils/clientUtils';
+import { formatTime, type EditorTabId, type SavedStudioPreset } from '../utils/clientUtils';
 import { RtlSlider } from './RtlSlider';
 
 const CATEGORIES: EffectCategory[] = [
   'ميكروفون',
+  'زوامل وشيلات',
   'قاعات',
   'أصوات مميزة',
   'موسيقى',
@@ -31,8 +35,11 @@ const CATEGORIES: EffectCategory[] = [
 interface EditorWorkspaceProps {
   activeTab: EditorTabId;
   activeFilterId: string;
+  secondaryFilterId: string | null;
+  isLayerMode: boolean;
   activeToolIds: string[];
   favoriteIds: string[];
+  customPresets: SavedStudioPreset[];
   adjustTargetId: string | null;
   searchQuery: string;
   isSearchOpen: boolean;
@@ -44,6 +51,11 @@ interface EditorWorkspaceProps {
   onSelectTab: (tab: EditorTabId) => void;
   onConfirmAction: () => void;
   onTapTile: (def: EffectDefinition) => void;
+  onToggleLayerMode: () => void;
+  onClearSecondaryFilter: () => void;
+  onSaveCustomPreset: (name: string) => void;
+  onApplyCustomPreset: (preset: SavedStudioPreset) => void;
+  onDeleteCustomPreset: (id: string) => void;
   onToggleFavorite: (id: string) => void;
   onSearchChange: (q: string) => void;
   onToggleSearch: () => void;
@@ -55,8 +67,11 @@ interface EditorWorkspaceProps {
 export function EditorWorkspace({
   activeTab,
   activeFilterId,
+  secondaryFilterId,
+  isLayerMode,
   activeToolIds,
   favoriteIds,
+  customPresets,
   adjustTargetId,
   searchQuery,
   isSearchOpen,
@@ -68,6 +83,11 @@ export function EditorWorkspace({
   onSelectTab,
   onConfirmAction,
   onTapTile,
+  onToggleLayerMode,
+  onClearSecondaryFilter,
+  onSaveCustomPreset,
+  onApplyCustomPreset,
+  onDeleteCustomPreset,
   onToggleFavorite,
   onSearchChange,
   onToggleSearch,
@@ -77,6 +97,8 @@ export function EditorWorkspace({
 }: EditorWorkspaceProps) {
   const [selectedCategory, setSelectedCategory] = useState<'all' | 'favorites' | EffectCategory>('all');
   const [flashedId, setFlashedId] = useState<string | null>(null);
+  const [isNamingPreset, setIsNamingPreset] = useState(false);
+  const [presetNameInput, setPresetNameInput] = useState('');
   const longPressTimerRef = useRef<number | null>(null);
   const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
   const ignoreNextClickRef = useRef(false);
@@ -84,22 +106,31 @@ export function EditorWorkspace({
   const rawItems = activeTab === 'tools' ? TOOLS : EFFECTS;
   const trimmedQuery = searchQuery.trim().toLowerCase();
 
-  const visibleItems = rawItems.filter((item) => {
-    if (trimmedQuery) {
-      return (
-        item.name.toLowerCase().includes(trimmedQuery) ||
-        item.description.toLowerCase().includes(trimmedQuery) ||
-        item.category.toLowerCase().includes(trimmedQuery)
-      );
-    }
-    if (selectedCategory === 'favorites') {
-      return favoriteIds.includes(item.id);
-    }
-    if (selectedCategory !== 'all') {
-      return item.category === selectedCategory;
-    }
-    return true;
-  });
+  const visibleItems = useMemo(
+    () =>
+      rawItems.filter((item) => {
+        if (trimmedQuery) {
+          return (
+            item.name.toLowerCase().includes(trimmedQuery) ||
+            item.description.toLowerCase().includes(trimmedQuery) ||
+            item.category.toLowerCase().includes(trimmedQuery)
+          );
+        }
+        if (selectedCategory === 'favorites') {
+          return favoriteIds.includes(item.id);
+        }
+        if (selectedCategory !== 'all') {
+          return item.category === selectedCategory;
+        }
+        return true;
+      }),
+    [rawItems, trimmedQuery, selectedCategory, favoriteIds]
+  );
+
+  const secondaryEffect = useMemo(
+    () => (secondaryFilterId ? EFFECTS.find((e) => e.id === secondaryFilterId) ?? null : null),
+    [secondaryFilterId]
+  );
 
   const handleTilePointerDown = (
     id: string,
@@ -326,6 +357,99 @@ export function EditorWorkspace({
             </div>
           )}
 
+          {activeTab === 'filters' && (
+            <div className="mb-2 flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                aria-pressed={isLayerMode}
+                onClick={onToggleLayerMode}
+                className={`inline-flex min-h-[30px] items-center gap-1 rounded-lg px-2.5 text-[11px] font-bold transition-colors ${
+                  isLayerMode
+                    ? 'bg-[var(--acc)] text-[var(--on)]'
+                    : 'bg-[var(--pan2)] text-[var(--ink)] hover:bg-[var(--tile-hover)]'
+                }`}
+              >
+                <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{isLayerMode ? 'اختر الطبقة ٢...' : 'دمج طبقة ٢'}</span>
+              </button>
+
+              {secondaryEffect && (
+                <button
+                  type="button"
+                  onClick={onClearSecondaryFilter}
+                  aria-label={`إزالة الطبقة الثانية (${secondaryEffect.name})`}
+                  className="inline-flex min-h-[30px] items-center gap-1 rounded-lg border border-[var(--acc)]/50 bg-[var(--acc-soft)] px-2 text-[11px] font-bold text-[var(--acc)]"
+                >
+                  <span>+ {secondaryEffect.name}</span>
+                  <X className="h-3 w-3" aria-hidden="true" />
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setIsNamingPreset((v) => !v)}
+                className="inline-flex min-h-[30px] items-center gap-1 rounded-lg bg-[var(--pan2)] px-2.5 text-[11px] font-bold text-[var(--ink)] hover:bg-[var(--tile-hover)]"
+              >
+                <Plus className="h-3.5 w-3.5 text-[var(--acc)]" aria-hidden="true" />
+                <span>حفظ وزنية</span>
+              </button>
+
+              {customPresets.map((preset) => (
+                <div
+                  key={preset.id}
+                  className="inline-flex min-h-[30px] items-center overflow-hidden rounded-lg border border-[var(--line)] bg-[#0f1115]"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onApplyCustomPreset(preset)}
+                    className="px-2 py-1 text-[11px] font-bold text-[var(--ink)] hover:text-[var(--acc)]"
+                  >
+                    {preset.name}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onDeleteCustomPreset(preset.id)}
+                    aria-label={`حذف وزنية ${preset.name}`}
+                    className="grid h-7 w-6 place-items-center text-[var(--mut)] hover:text-[var(--danger)]"
+                  >
+                    <Trash2 className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {activeTab === 'filters' && isNamingPreset && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const clean = presetNameInput.trim();
+                if (!clean) return;
+                onSaveCustomPreset(clean);
+                setPresetNameInput('');
+                setIsNamingPreset(false);
+              }}
+              className="mb-2 flex items-center gap-1.5 rounded-xl border border-[var(--acc)]/40 bg-[#0f1115] p-1.5"
+            >
+              <input
+                type="text"
+                maxLength={32}
+                value={presetNameInput}
+                onChange={(e) => setPresetNameInput(e.target.value)}
+                placeholder="اسم الوزنية المحفوظة (مثلاً: زامل الجبل الخاص)..."
+                aria-label="اسم الوزنية المحفوظة"
+                autoFocus
+                className="flex-1 bg-transparent px-2 text-xs text-[var(--ink)] placeholder:text-[var(--mut)] focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="min-h-[30px] rounded-lg bg-[var(--acc)] px-3 text-xs font-extrabold text-[var(--on)]"
+              >
+                حفظ
+              </button>
+            </form>
+          )}
+
           {/* 5-Column Rounded Tile Grid */}
           {visibleItems.length === 0 ? (
             <div className="rounded-xl bg-[#0f1115] px-4 py-8 text-center text-xs text-[var(--mut)]">
@@ -340,9 +464,11 @@ export function EditorWorkspace({
               className="grid grid-cols-5 gap-1.5"
             >
               {visibleItems.map((item) => {
+                const isPrimary = item.kind === 'filter' && activeFilterId === item.id;
+                const isSecondary = item.kind === 'filter' && secondaryFilterId === item.id;
                 const isSelected =
                   item.kind === 'filter'
-                    ? activeFilterId === item.id
+                    ? isPrimary || isSecondary
                     : activeToolIds.includes(item.id);
                 const isFav = favoriteIds.includes(item.id);
                 const isAdjusting = adjustTargetId === item.id;
@@ -361,25 +487,30 @@ export function EditorWorkspace({
                     onPointerCancel={cancelLongPress}
                     onClick={() => handleTileClick(item)}
                     className={`relative flex min-h-[72px] flex-col items-center justify-center rounded-xl px-1 pt-3.5 pb-1.5 text-center transition-all select-none ${
-                      isSelected
+                      isPrimary || (item.kind === 'tool' && isSelected)
                         ? 'border-2 border-white bg-[#232938] text-white shadow-sm'
-                        : 'border border-transparent bg-[var(--tile)] text-[var(--ink)] hover:bg-[var(--tile-hover)]'
+                        : isSecondary
+                          ? 'border-2 border-[var(--acc)] bg-[#192836] text-white shadow-sm'
+                          : 'border border-transparent bg-[var(--tile)] text-[var(--ink)] hover:bg-[var(--tile-hover)]'
                     } ${flashedId === item.id ? 'animate-tile-flash' : ''} ${
                       isAdjusting ? 'ring-2 ring-[var(--acc)]/60' : ''
                     }`}
                   >
-                    {/* Tiny top-start badge (diamond or جديد) */}
-                    {item.badge === 'diamond' && (
+                    {/* Tiny top-start badge (Layer 2, diamond, or جديد) */}
+                    {isSecondary ? (
+                      <span className="absolute top-1 right-1 rounded px-1 py-[1px] text-[8px] font-extrabold leading-none bg-[var(--acc)] text-[var(--on)]">
+                        طبقة ٢
+                      </span>
+                    ) : item.badge === 'diamond' ? (
                       <Gem
                         className="absolute top-1.5 right-1.5 h-2.5 w-2.5 text-[var(--acc)]"
                         aria-hidden="true"
                       />
-                    )}
-                    {item.badge === 'جديد' && (
+                    ) : item.badge === 'جديد' ? (
                       <span className="absolute top-1 right-1 rounded px-1 py-[1px] text-[8px] font-extrabold leading-none bg-[var(--acc)] text-[var(--on)]">
                         جديد
                       </span>
-                    )}
+                    ) : null}
 
                     {/* Favorite indicator dot */}
                     {isFav && (
@@ -408,7 +539,7 @@ export function EditorWorkspace({
 
           <p className="mt-2.5 text-center text-[11px] text-[var(--mut)]">
             {activeTab === 'filters'
-              ? 'اضغط لتطبيق الفلتر، واضغط ثانية لفتح «ضبط»، أو اضغط مطولاً للحفظ بالمفضلة.'
+              ? 'اضغط للتطبيق، واضغط ثانية للـ«ضبط»، أو فعّل «دمج طبقة ٢» لدمج مؤثرين معاً.'
               : 'الأدوات قابلة للتكديس معاً! اضغط لتفعيل الأداة، ثم ثانية لفتح «ضبط».'}
           </p>
         </div>

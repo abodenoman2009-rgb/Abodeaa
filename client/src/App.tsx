@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   EFFECTS,
   TOOLS,
@@ -32,17 +32,23 @@ import {
   detectMediaKind,
   type EditorTabId,
   type KeyframeMarker,
+  type SavedStudioPreset,
 } from './utils/clientUtils';
 import { AdjustSheet } from './components/AdjustSheet';
 import { EditorWorkspace } from './components/EditorWorkspace';
-import { ExportModal } from './components/ExportModal';
 import { HeroUpload } from './components/HeroUpload';
 import { MediaStage } from './components/MediaStage';
 import { TopBar } from './components/TopBar';
 
+const ExportModal = lazy(() =>
+  import('./components/ExportModal').then((m) => ({ default: m.ExportModal }))
+);
+
 interface StudioSnapshot {
   activeFilterId: string;
   filterParams: Record<string, number>;
+  secondaryFilterId: string | null;
+  secondaryFilterParams: Record<string, number>;
   activeToolIds: string[];
   toolParamsById: Record<string, Record<string, number>>;
   trim: TrimRange;
@@ -51,10 +57,10 @@ interface StudioSnapshot {
 }
 
 const DEFAULT_LIMITS: ServerLimits = {
-  maxDurationSeconds: 60,
-  maxFileMb: 100,
+  maxDurationSeconds: 600,
+  maxFileMb: 250,
   maxConcurrentJobs: 2,
-  jobTimeoutSeconds: 120,
+  jobTimeoutSeconds: 240,
   jobRetentionMinutes: 30,
 };
 
@@ -62,6 +68,8 @@ function createInitialSnapshot(durationEnd = 60): StudioSnapshot {
   return {
     activeFilterId: 'original',
     filterParams: {},
+    secondaryFilterId: null,
+    secondaryFilterParams: {},
     activeToolIds: [],
     toolParamsById: {},
     trim: { start: 0, end: Math.max(0.1, durationEnd) },
@@ -78,6 +86,8 @@ function cloneSnapshot(s: StudioSnapshot): StudioSnapshot {
   return {
     activeFilterId: s.activeFilterId,
     filterParams: { ...s.filterParams },
+    secondaryFilterId: s.secondaryFilterId,
+    secondaryFilterParams: { ...s.secondaryFilterParams },
     activeToolIds: [...s.activeToolIds],
     toolParamsById: toolParamsCopy,
     trim: { ...s.trim },
@@ -93,6 +103,18 @@ function loadFavorites(): string[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function loadCustomPresets(): SavedStudioPreset[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem('sada-custom-presets-v1');
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((p) => p && typeof p.id === 'string' && typeof p.name === 'string') : [];
   } catch {
     return [];
   }
@@ -117,7 +139,9 @@ export default function App() {
   const [historyIndex, setHistoryIndex] = useState<number>(0);
   const [activeTab, setActiveTab] = useState<EditorTabId>('filters');
   const [adjustTargetId, setAdjustTargetId] = useState<string | null>(null);
+  const [isLayerMode, setIsLayerMode] = useState(false);
   const [favoriteIds, setFavoriteIds] = useState<string[]>(loadFavorites);
+  const [customPresets, setCustomPresets] = useState<SavedStudioPreset[]>(loadCustomPresets);
   const [keyframes, setKeyframes] = useState<KeyframeMarker[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [isSearchOpen, setIsSearchOpen] = useState(false);
@@ -187,6 +211,14 @@ export default function App() {
       // Ignore storage access errors
     }
   }, [favoriteIds]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('sada-custom-presets-v1', JSON.stringify(customPresets));
+    } catch {
+      // Ignore storage access errors
+    }
+  }, [customPresets]);
 
   useEffect(() => {
     fetchServerHealth()
@@ -477,6 +509,7 @@ export default function App() {
     if (
       adjustTargetId &&
       restored.activeFilterId !== adjustTargetId &&
+      restored.secondaryFilterId !== adjustTargetId &&
       !restored.activeToolIds.includes(adjustTargetId)
     ) {
       setAdjustTargetId(null);
@@ -496,15 +529,39 @@ export default function App() {
   // CapCut Tile Interaction: 1st Tap applies immediately with defaults + white border; 2nd Tap opens «ضبط»
   const handleTapTile = (def: EffectDefinition) => {
     if (def.kind === 'filter') {
-      if (studioRef.current.activeFilterId === def.id) {
+      const cur = studioRef.current;
+
+      if (isLayerMode) {
+        setIsLayerMode(false);
+        if (def.id === 'original' || def.id === cur.activeFilterId) {
+          setStudioNotice('اختر مؤثراً مختلفاً عن الفلتر الأساسي لدمجه كطبقة ثانية.');
+          return;
+        }
+        const next: StudioSnapshot = {
+          ...cloneSnapshot(cur),
+          secondaryFilterId: def.id,
+          secondaryFilterParams: getDefaultParamsFor(def),
+        };
+        setStudio(next);
+        commitSnapshot(next);
+        setAdjustTargetId(null);
+        setStudioNotice(`تم دمج «${def.name}» كطبقة ٢! اضغط عليه مجدداً للضبط.`);
+        return;
+      }
+
+      if (cur.activeFilterId === def.id || cur.secondaryFilterId === def.id) {
         setAdjustTargetId(def.id);
         return;
       }
       const next: StudioSnapshot = {
-        ...cloneSnapshot(studioRef.current),
+        ...cloneSnapshot(cur),
         activeFilterId: def.id,
         filterParams: getDefaultParamsFor(def),
       };
+      if (def.id === 'original') {
+        next.secondaryFilterId = null;
+        next.secondaryFilterParams = {};
+      }
       setStudio(next);
       commitSnapshot(next);
       setAdjustTargetId(null);
@@ -551,6 +608,15 @@ export default function App() {
 
     setStudio((prev) => {
       if (def.kind === 'filter') {
+        if (prev.secondaryFilterId === def.id && prev.activeFilterId !== def.id) {
+          return {
+            ...prev,
+            secondaryFilterParams: {
+              ...prev.secondaryFilterParams,
+              [key]: value,
+            },
+          };
+        }
         return {
           ...prev,
           filterParams: {
@@ -578,13 +644,19 @@ export default function App() {
     if (!def) return;
 
     setStudio((prev) => {
-      const next: StudioSnapshot =
-        def.kind === 'filter'
-          ? { ...prev, filterParams: { ...nextValues } }
-          : {
-              ...prev,
-              toolParamsById: { ...prev.toolParamsById, [def.id]: { ...nextValues } },
-            };
+      let next: StudioSnapshot;
+      if (def.kind === 'filter') {
+        if (prev.secondaryFilterId === def.id && prev.activeFilterId !== def.id) {
+          next = { ...prev, secondaryFilterParams: { ...nextValues } };
+        } else {
+          next = { ...prev, filterParams: { ...nextValues } };
+        }
+      } else {
+        next = {
+          ...prev,
+          toolParamsById: { ...prev.toolParamsById, [def.id]: { ...nextValues } },
+        };
+      }
       if (commit) commitSnapshot(next);
       return next;
     });
@@ -599,11 +671,24 @@ export default function App() {
     setStudioNotice(`تمت إعادة ضبط «${def.name}» للقيم الافتراضية.`);
   };
 
-  const handleDisableAdjustTool = () => {
+  const handleDisableAdjustTarget = () => {
     if (!adjustTargetId) return;
     const def = findEffectById(adjustTargetId);
-    if (!def || def.kind !== 'tool') return;
+    if (!def) return;
     const prev = cloneSnapshot(studioRef.current);
+    if (def.kind === 'filter' && prev.secondaryFilterId === def.id) {
+      const next: StudioSnapshot = {
+        ...prev,
+        secondaryFilterId: null,
+        secondaryFilterParams: {},
+      };
+      setStudio(next);
+      commitSnapshot(next);
+      setAdjustTargetId(null);
+      setStudioNotice(`تمت إزالة الطبقة الثانية «${def.name}».`);
+      return;
+    }
+    if (def.kind !== 'tool') return;
     const next: StudioSnapshot = {
       ...prev,
       activeToolIds: prev.activeToolIds.filter((id) => id !== def.id),
@@ -612,6 +697,44 @@ export default function App() {
     commitSnapshot(next);
     setAdjustTargetId(null);
     setStudioNotice(`تم إيقاف أداة «${def.name}».`);
+  };
+
+  const handleSaveCustomPreset = (name: string) => {
+    const snap = cloneSnapshot(studioRef.current);
+    const preset: SavedStudioPreset = {
+      id: `preset-${Date.now()}`,
+      name,
+      activeFilterId: snap.activeFilterId,
+      filterParams: snap.filterParams,
+      secondaryFilterId: snap.secondaryFilterId,
+      secondaryFilterParams: snap.secondaryFilterParams,
+      activeToolIds: snap.activeToolIds,
+      toolParamsById: snap.toolParamsById,
+    };
+    setCustomPresets((prev) => [preset, ...prev].slice(0, 15));
+    setStudioNotice(`تم حفظ الوزنية «${name}».`);
+  };
+
+  const handleApplyCustomPreset = (preset: SavedStudioPreset) => {
+    const prev = cloneSnapshot(studioRef.current);
+    const next: StudioSnapshot = {
+      ...prev,
+      activeFilterId: preset.activeFilterId,
+      filterParams: { ...preset.filterParams },
+      secondaryFilterId: preset.secondaryFilterId ?? null,
+      secondaryFilterParams: { ...(preset.secondaryFilterParams ?? {}) },
+      activeToolIds: [...preset.activeToolIds],
+      toolParamsById: { ...preset.toolParamsById },
+    };
+    setStudio(next);
+    commitSnapshot(next);
+    setAdjustTargetId(null);
+    setStudioNotice(`تم تطبيق الوزنية المحفوظة «${preset.name}».`);
+  };
+
+  const handleDeleteCustomPreset = (id: string) => {
+    setCustomPresets((prev) => prev.filter((p) => p.id !== id));
+    setStudioNotice('تم حذف الوزنية المحفوظة.');
   };
 
   const handleToggleKeyframe = () => {
@@ -653,7 +776,8 @@ export default function App() {
       }
       mediaUrlRef.current = params.objectUrl;
 
-      const initialEnd = Math.min(params.dur, limits.maxDurationSeconds);
+      // Preserve full file duration on load (no automatic cut to 60s)
+      const initialEnd = Math.max(0.1, params.dur);
       const initialSnap = createInitialSnapshot(initialEnd);
 
       setMediaType(params.kind);
@@ -667,6 +791,7 @@ export default function App() {
       setHistory([cloneSnapshot(initialSnap)]);
       setHistoryIndex(0);
       setAdjustTargetId(null);
+      setIsLayerMode(false);
       setKeyframes([]);
       setSearchQuery('');
       setIsSearchOpen(false);
@@ -681,7 +806,7 @@ export default function App() {
       offsetRef.current = 0;
       setHasMedia(true);
     },
-    [limits.maxDurationSeconds, pausePlayback]
+    [pausePlayback]
   );
 
   const handleSelectFile = async (file: File) => {
@@ -706,7 +831,7 @@ export default function App() {
       const { ctx } = ensureAudioGraph();
       if (kind === 'audio') {
         const arrayBuf = await file.arrayBuffer();
-        const decoded = await ctx.decodeAudioData(arrayBuf.slice(0));
+        const decoded = await ctx.decodeAudioData(arrayBuf);
         const wavePeaks = computeWaveformPeaks(decoded.getChannelData(0), 600);
         initializeEditorState({
           kind: 'audio',
@@ -718,7 +843,7 @@ export default function App() {
           objectUrl: null,
           notice:
             decoded.duration > limits.maxDurationSeconds
-              ? `تم تحميل الصوت كاملاً للمعاينة. حدّد ${limits.maxDurationSeconds} ثانية أو أقل للتصدير.`
+              ? `تم تحميل الصوت كاملاً للمعاينة. حدّد ${limits.maxDurationSeconds} ثانية أو أقل عند التصدير.`
               : '',
         });
       } else {
@@ -741,10 +866,11 @@ export default function App() {
 
         let wavePeaks = buildFallbackWaveformPeaks(600);
         let fallbackDur = videoDur;
-        if (file.size <= 120 * 1024 * 1024) {
+        // Skip heavy full-video RAM decoding for large mobile videos (> 45MB); stream via ObjectURL instead
+        if (file.size <= 45 * 1024 * 1024) {
           try {
             const arr = await file.arrayBuffer();
-            const decoded = await ctx.decodeAudioData(arr.slice(0));
+            const decoded = await ctx.decodeAudioData(arr);
             wavePeaks = computeWaveformPeaks(decoded.getChannelData(0), 600);
             if (!fallbackDur || !Number.isFinite(fallbackDur)) {
               fallbackDur = decoded.duration;
@@ -902,6 +1028,8 @@ export default function App() {
       fadeOut: s.fadeOut,
       activeFilterId: s.activeFilterId,
       filterParams: s.filterParams,
+      secondaryFilterId: s.secondaryFilterId,
+      secondaryFilterParams: s.secondaryFilterParams,
       activeTools: s.activeToolIds
         .filter((id) => TOOLS.some((t) => t.id === id))
         .map((id) => ({
@@ -988,6 +1116,18 @@ export default function App() {
     [studio.activeFilterId]
   );
 
+  const secondaryEffectDef = useMemo(
+    () =>
+      studio.secondaryFilterId && studio.secondaryFilterId !== studio.activeFilterId
+        ? EFFECTS.find((e) => e.id === studio.secondaryFilterId) ?? null
+        : null,
+    [studio.secondaryFilterId, studio.activeFilterId]
+  );
+
+  const activeEffectDisplayName = secondaryEffectDef
+    ? `${activeEffectDef.name} + ${secondaryEffectDef.name}`
+    : activeEffectDef.name;
+
   const adjustEffectDef = useMemo(
     () => (adjustTargetId ? findEffectById(adjustTargetId) ?? null : null),
     [adjustTargetId]
@@ -996,10 +1136,25 @@ export default function App() {
   const adjustEffectValues = useMemo(() => {
     if (!adjustEffectDef) return {};
     if (adjustEffectDef.kind === 'filter') {
+      if (studio.secondaryFilterId === adjustEffectDef.id && studio.activeFilterId !== adjustEffectDef.id) {
+        return studio.secondaryFilterParams;
+      }
       return studio.filterParams;
     }
     return studio.toolParamsById[adjustEffectDef.id] ?? getDefaultParamsFor(adjustEffectDef);
-  }, [adjustEffectDef, studio.filterParams, studio.toolParamsById]);
+  }, [
+    adjustEffectDef,
+    studio.activeFilterId,
+    studio.secondaryFilterId,
+    studio.filterParams,
+    studio.secondaryFilterParams,
+    studio.toolParamsById,
+  ]);
+
+  const canDisableAdjustTarget = Boolean(
+    adjustEffectDef &&
+      (adjustEffectDef.kind === 'tool' || studio.secondaryFilterId === adjustEffectDef.id)
+  );
 
   const selectedSpan = Math.max(0, studio.trim.end - studio.trim.start);
 
@@ -1058,7 +1213,7 @@ export default function App() {
               isPlaying={isPlaying}
               isLooping={isLooping}
               isComparingOriginal={isComparingOriginal}
-              activeEffectName={activeEffectDef.name}
+              activeEffectName={activeEffectDisplayName}
               activeToolsCount={studio.activeToolIds.length}
               noticeMessage={studioNotice}
               analyser={analyserRef.current}
@@ -1107,8 +1262,11 @@ export default function App() {
             <EditorWorkspace
               activeTab={activeTab}
               activeFilterId={studio.activeFilterId}
+              secondaryFilterId={studio.secondaryFilterId}
+              isLayerMode={isLayerMode}
               activeToolIds={studio.activeToolIds}
               favoriteIds={favoriteIds}
+              customPresets={customPresets}
               adjustTargetId={adjustTargetId}
               searchQuery={searchQuery}
               isSearchOpen={isSearchOpen}
@@ -1128,6 +1286,24 @@ export default function App() {
                 }
               }}
               onTapTile={handleTapTile}
+              onToggleLayerMode={() => setIsLayerMode((v) => !v)}
+              onClearSecondaryFilter={() => {
+                const prev = cloneSnapshot(studioRef.current);
+                const next: StudioSnapshot = {
+                  ...prev,
+                  secondaryFilterId: null,
+                  secondaryFilterParams: {},
+                };
+                setStudio(next);
+                commitSnapshot(next);
+                if (adjustTargetId === prev.secondaryFilterId) {
+                  setAdjustTargetId(null);
+                }
+                setStudioNotice('تمت إزالة الطبقة الثانية.');
+              }}
+              onSaveCustomPreset={handleSaveCustomPreset}
+              onApplyCustomPreset={handleApplyCustomPreset}
+              onDeleteCustomPreset={handleDeleteCustomPreset}
               onToggleFavorite={handleToggleFavorite}
               onSearchChange={setSearchQuery}
               onToggleSearch={() => setIsSearchOpen((v) => !v)}
@@ -1160,30 +1336,34 @@ export default function App() {
           onReplaceAllParams={handleAdjustReplaceAll}
           onCommit={() => commitSnapshot(studioRef.current)}
           onResetEffect={handleResetAdjustTarget}
-          onDisableTool={adjustEffectDef?.kind === 'tool' ? handleDisableAdjustTool : undefined}
+          onDisableTool={canDisableAdjustTarget ? handleDisableAdjustTarget : undefined}
           onCollapse={() => setAdjustTargetId(null)}
         />
       )}
 
-      <ExportModal
-        isOpen={isExportModalOpen}
-        mediaType={mediaType}
-        format={exportFormat}
-        mp3Bitrate={mp3Bitrate}
-        selectedDuration={selectedSpan}
-        maxDurationSeconds={limits.maxDurationSeconds}
-        isExporting={isExporting}
-        progress={exportProgress}
-        statusMessage={exportStatus}
-        errorMessage={exportError}
-        completedJob={completedJob}
-        onClose={() => setIsExportModalOpen(false)}
-        onSelectFormat={setExportFormat}
-        onSelectBitrate={setMp3Bitrate}
-        onExport={() => void handleExport()}
-        onDownloaded={handleDownloadedCleanup}
-        onDeleteServerFile={(id) => void handleDeleteServerFile(id)}
-      />
+      {isExportModalOpen && (
+        <Suspense fallback={null}>
+          <ExportModal
+            isOpen={isExportModalOpen}
+            mediaType={mediaType}
+            format={exportFormat}
+            mp3Bitrate={mp3Bitrate}
+            selectedDuration={selectedSpan}
+            maxDurationSeconds={limits.maxDurationSeconds}
+            isExporting={isExporting}
+            progress={exportProgress}
+            statusMessage={exportStatus}
+            errorMessage={exportError}
+            completedJob={completedJob}
+            onClose={() => setIsExportModalOpen(false)}
+            onSelectFormat={setExportFormat}
+            onSelectBitrate={setMp3Bitrate}
+            onExport={() => void handleExport()}
+            onDownloaded={handleDownloadedCleanup}
+            onDeleteServerFile={(id) => void handleDeleteServerFile(id)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

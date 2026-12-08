@@ -41,6 +41,7 @@ export function TopBar({
   const handleSelectChange = (val: string) => {
     if (val === 'mp3-192') onQualityChange('mp3', 192);
     else if (val === 'mp3-320') onQualityChange('mp3', 320);
+    else if (val === 'm4a') onQualityChange('m4a', mp3Bitrate);
     else if (val === 'wav') onQualityChange('wav', mp3Bitrate);
     else if (val === 'mp4') onQualityChange('mp4', mp3Bitrate);
   };
@@ -133,6 +134,7 @@ export function TopBar({
             {mediaType === 'video' && <option value="mp4">MP4 فيديو</option>}
             <option value="mp3-192">MP3 192k</option>
             <option value="mp3-320">MP3 320k</option>
+            <option value="m4a">M4A AAC</option>
             <option value="wav">WAV خام</option>
           </select>
 

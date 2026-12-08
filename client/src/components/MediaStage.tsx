@@ -207,12 +207,27 @@ export function MediaStage({
         }
       }
 
-      rafId = requestAnimationFrame(renderFrame);
+      if (isPlayingRef.current) {
+        rafId = requestAnimationFrame(renderFrame);
+      }
     };
 
-    rafId = requestAnimationFrame(renderFrame);
-    return () => cancelAnimationFrame(rafId);
-  }, [getPlaybackPosition]);
+    renderFrame();
+
+    const waveEl = waveCanvasRef.current;
+    const ro =
+      typeof ResizeObserver !== 'undefined' && waveEl
+        ? new ResizeObserver(() => {
+            if (!isPlayingRef.current) renderFrame();
+          })
+        : null;
+    if (ro && waveEl) ro.observe(waveEl);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      ro?.disconnect();
+    };
+  }, [getPlaybackPosition, isPlaying, peaks, duration, trim, keyframes, currentTime]);
 
   const getFraction = (e: PointerEvent<HTMLCanvasElement>): number => {
     const canvas = waveCanvasRef.current;

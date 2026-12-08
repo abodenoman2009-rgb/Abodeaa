@@ -174,4 +174,45 @@ describe('buildFfmpegAudioGraph (effects + stackable tools)', () => {
     expect(result.simpleAf).not.toContain('atrim=');
     expect(result.simpleAf).toContain('aecho=');
   });
+
+  it('layers secondaryFilterId after primary filter and extends tail/duration properly', () => {
+    const zamelDef = EFFECTS.find((e) => e.id === 'zamel-studio')!;
+    const echoDef = EFFECTS.find((e) => e.id === 'ping-pong-echo')!;
+    const result = buildFfmpegAudioGraph({
+      payload: makeBasePayload({
+        activeFilterId: zamelDef.id,
+        filterParams: getDefaultParamsFor(zamelDef),
+        secondaryFilterId: echoDef.id,
+        secondaryFilterParams: getDefaultParamsFor(echoDef),
+      }),
+      sampleRate: 44100,
+      inputDuration: 20,
+      supportsRubberband: true,
+      isVideoOutput: false,
+    });
+
+    expect(result.filterComplex).toBeNull();
+    const af = result.simpleAf || '';
+    expect(af).toContain('extrastereo=m=');
+    expect(af).toContain('aecho=0.84:');
+    expect(result.hasAudioTail).toBe(true);
+  });
+
+  it('accounts for slow-motion-audio speed multiplier in expectedOutputDuration', () => {
+    const slowDef = EFFECTS.find((e) => e.id === 'slow-motion-audio')!;
+    const result = buildFfmpegAudioGraph({
+      payload: makeBasePayload({
+        trim: { start: 0, end: 10 },
+        activeFilterId: slowDef.id,
+        filterParams: { speed: 0.8, reverb: 0.5, bass: 4 },
+      }),
+      sampleRate: 44100,
+      inputDuration: 10,
+      supportsRubberband: true,
+      isVideoOutput: false,
+    });
+
+    // 10s / 0.8 = 12.5s + 2.5s reverb tail = 15s
+    expect(result.expectedOutputDuration).toBeCloseTo(15, 2);
+  });
 });

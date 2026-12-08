@@ -79,7 +79,7 @@ export function ExportModal({
 
         <div className="mt-3">
           <div
-            className={`mb-3 grid gap-2 ${mediaType === 'video' ? 'grid-cols-3' : 'grid-cols-2'}`}
+            className={`mb-3 grid gap-2 ${mediaType === 'video' ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'}`}
             role="group"
             aria-label="صيغة التصدير"
           >
@@ -109,6 +109,19 @@ export function ExportModal({
               }`}
             >
               MP3 · صوت
+            </button>
+
+            <button
+              type="button"
+              aria-pressed={format === 'm4a'}
+              onClick={() => onSelectFormat('m4a')}
+              className={`min-h-[44px] rounded-xl border-2 px-2 text-xs font-bold transition-colors ${
+                format === 'm4a'
+                  ? 'border-[var(--acc)] bg-[var(--acc-soft)] text-white'
+                  : 'border-transparent bg-[var(--pan2)] text-[var(--mut)] hover:text-white'
+              }`}
+            >
+              M4A · AAC
             </button>
 
             <button

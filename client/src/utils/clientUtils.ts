@@ -8,6 +8,17 @@ export interface KeyframeMarker {
   filterId: string;
 }
 
+export interface SavedStudioPreset {
+  id: string;
+  name: string;
+  activeFilterId: string;
+  filterParams: Record<string, number>;
+  secondaryFilterId: string | null;
+  secondaryFilterParams: Record<string, number>;
+  activeToolIds: string[];
+  toolParamsById: Record<string, Record<string, number>>;
+}
+
 export const EQ_BANDS = [
   { key: 'b60', freqLabel: '60', freqHz: 60, name: 'جهير' },
   { key: 'b230', freqLabel: '230', freqHz: 230, name: 'دافئ' },

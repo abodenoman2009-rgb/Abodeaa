@@ -79,6 +79,16 @@ export function buildFfmpegAudioGraph({
   const filterDef = EFFECTS.find((e) => e.id === payload.activeFilterId) ?? EFFECTS[0];
   const filterParams = mergeWithDefaults(filterDef.id, payload.filterParams);
 
+  const secondaryFilterDef =
+    payload.secondaryFilterId &&
+    payload.secondaryFilterId !== 'original' &&
+    payload.secondaryFilterId !== filterDef.id
+      ? EFFECTS.find((e) => e.id === payload.secondaryFilterId) ?? null
+      : null;
+  const secondaryFilterParams = secondaryFilterDef
+    ? mergeWithDefaults(secondaryFilterDef.id, payload.secondaryFilterParams)
+    : null;
+
   const toolMap = new Map<string, Record<string, number>>();
   for (const t of payload.activeTools) {
     if (TOOLS.some((def) => def.id === t.id)) {
@@ -86,14 +96,16 @@ export function buildFfmpegAudioGraph({
     }
   }
 
-  // Compute combined playback speed factor (from main filter + speed-pitch tool)
-  let combinedSpeed = 1;
-  const dummyDummy = filterDef.params;
-  void dummyDummy;
-  if (filterDef.id === 'kid-playful') {
-    combinedSpeed *= filterParams.speed ?? 1.08;
-  } else if (filterDef.id === 'cinematic') {
-    combinedSpeed *= filterParams.slow ?? 0.96;
+  // Compute combined playback speed factor (from primary filter, secondary filter, and speed-pitch tool)
+  const applyFilterSpeed = (id: string, params: Record<string, number>, cur: number): number => {
+    if (id === 'kid-playful') return cur * (params.speed ?? 1.08);
+    if (id === 'cinematic') return cur * (params.slow ?? 0.96);
+    if (id === 'slow-motion-audio') return cur * (params.speed ?? 0.84);
+    return cur;
+  };
+  let combinedSpeed = applyFilterSpeed(filterDef.id, filterParams, 1);
+  if (secondaryFilterDef && secondaryFilterParams) {
+    combinedSpeed = applyFilterSpeed(secondaryFilterDef.id, secondaryFilterParams, combinedSpeed);
   }
   const speedToolParams = toolMap.get('tool-speed-pitch');
   if (speedToolParams) {
@@ -108,7 +120,13 @@ export function buildFfmpegAudioGraph({
   };
 
   const effectRes = filterDef.toFfmpeg(filterParams, ffmpegCtx);
-  const hasAudioTail = !isVideoOutput && Boolean(effectRes.hasTail);
+  const secondaryRes =
+    secondaryFilterDef && secondaryFilterParams
+      ? secondaryFilterDef.toFfmpeg(secondaryFilterParams, ffmpegCtx)
+      : null;
+
+  const hasAudioTail =
+    !isVideoOutput && (Boolean(effectRes.hasTail) || Boolean(secondaryRes?.hasTail));
   const tailSeconds = hasAudioTail ? 2.5 : 0;
   const expectedSpeedLen = trimmedInputDuration / combinedSpeed;
   const expectedOutputDuration = expectedSpeedLen + tailSeconds;
@@ -134,8 +152,11 @@ export function buildFfmpegAudioGraph({
     }
   }
 
-  // 3. Active main filter chain (goes before robot split if robot mod is used)
+  // 3. Active primary filter + optional secondary layered filter
   preRobotFilters.push(...effectRes.filters);
+  if (secondaryRes && secondaryRes.filters.length > 0) {
+    preRobotFilters.push(...secondaryRes.filters);
+  }
 
   // 4. Post-effect tools (EQ -> Speed/Pitch -> Pan)
   for (const midToolId of ['tool-eq', 'tool-speed-pitch', 'tool-pan']) {
@@ -173,12 +194,13 @@ export function buildFfmpegAudioGraph({
   }
 
   const combined = [...preRobotFilters, ...postRobotFilters];
+  const robotMod = effectRes.robot ?? secondaryRes?.robot;
 
-  if (effectRes.robot && effectRes.robot.mix > 0.005) {
-    const mix = Math.max(0, Math.min(1, effectRes.robot.mix));
+  if (robotMod && robotMod.mix > 0.005) {
+    const mix = Math.max(0, Math.min(1, robotMod.mix));
     const dryGain = Math.max(0.05, 1 - mix * 0.8).toFixed(3);
     const wetGain = mix.toFixed(3);
-    const freq = Math.round(effectRes.robot.freq);
+    const freq = Math.round(robotMod.freq);
     const evalDur = Math.ceil(expectedSpeedLen + tailSeconds + 2);
 
     const preChain = preRobotFilters.join(',');

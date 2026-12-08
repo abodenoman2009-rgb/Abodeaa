@@ -8,6 +8,8 @@ import {
 export interface StudioDspState {
   activeFilterId: string;
   filterParams: Record<string, number>;
+  secondaryFilterId?: string | null;
+  secondaryFilterParams?: Record<string, number>;
   activeToolIds: string[];
   toolParamsById: Record<string, Record<string, number>>;
 }
@@ -32,7 +34,7 @@ const ALL_TOOL_ORDER = [...PRE_TOOL_ORDER, ...MID_TOOL_ORDER, ...POST_TOOL_ORDER
 
 interface MountedSlot {
   id: string;
-  kind: 'filter' | 'tool';
+  kind: 'filter' | 'secondaryFilter' | 'tool';
   handle: WebAudioChainHandle;
 }
 
@@ -81,7 +83,13 @@ export function createAudioGraph(ctx: BaseAudioContext): AudioGraphHandle {
     const activeOrderedTools = ALL_TOOL_ORDER.filter((id) =>
       state.activeToolIds.includes(id)
     );
-    const nextKey = `${state.activeFilterId}|${activeOrderedTools.join(',')}`;
+    const effectiveSecId =
+      state.secondaryFilterId &&
+      state.secondaryFilterId !== 'original' &&
+      state.secondaryFilterId !== state.activeFilterId
+        ? state.secondaryFilterId
+        : '';
+    const nextKey = `${state.activeFilterId}|${effectiveSecId}|${activeOrderedTools.join(',')}`;
     if (nextKey === currentTopologyKey) {
       return;
     }
@@ -125,6 +133,20 @@ export function createAudioGraph(ctx: BaseAudioContext): AudioGraphHandle {
     tail.connect(filterHandle.input);
     tail = filterHandle.output;
 
+    if (effectiveSecId) {
+      const secDef = EFFECTS.find((e) => e.id === effectiveSecId);
+      if (secDef) {
+        const secVals =
+          state.secondaryFilterParams && Object.keys(state.secondaryFilterParams).length > 0
+            ? state.secondaryFilterParams
+            : getDefaultParamsFor(secDef);
+        const secHandle = secDef.toWebAudio(secVals, ctx);
+        newSlots.push({ id: secDef.id, kind: 'secondaryFilter', handle: secHandle });
+        tail.connect(secHandle.input);
+        tail = secHandle.output;
+      }
+    }
+
     for (const id of midIds) {
       const h = mountTool(id);
       if (h) {
@@ -164,7 +186,7 @@ export function createAudioGraph(ctx: BaseAudioContext): AudioGraphHandle {
         wetOut.gain.value = targetWet;
       }
 
-      // Only rebuild AudioNodes if active filter ID or active tool IDs changed!
+      // Only rebuild AudioNodes if active filter ID, secondary filter ID, or active tool IDs changed!
       rebuildTopology(state);
 
       let speed = 1;
@@ -174,7 +196,9 @@ export function createAudioGraph(ctx: BaseAudioContext): AudioGraphHandle {
         const values =
           slot.kind === 'filter'
             ? state.filterParams
-            : state.toolParamsById[slot.id] ?? {};
+            : slot.kind === 'secondaryFilter'
+              ? state.secondaryFilterParams ?? {}
+              : state.toolParamsById[slot.id] ?? {};
         slot.handle.update(values, ctx);
         if (slot.handle.getPlaybackFactor) {
           const factor = slot.handle.getPlaybackFactor(values);

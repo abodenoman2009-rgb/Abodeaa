@@ -71,7 +71,8 @@ async function startServer() {
       configFile: path.resolve(clientRoot, 'vite.config.ts'),
       server: {
         middlewareMode: true,
-        hmr: process.env.DISABLE_HMR !== 'true',
+        hmr: false,
+        ws: false,
       },
       appType: 'spa',
     });

@@ -8,33 +8,65 @@ import {
 } from './effects';
 
 describe('shared/effects catalog & Zod validation', () => {
-  it('provides 40+ filter effects including all required CapCut-style presets', () => {
-    expect(EFFECTS.length).toBeGreaterThanOrEqual(40);
+  it('provides 75+ filter effects including Yemeni Zamel, Studio Mic, Echo/Reverb, and Music presets', () => {
+    expect(EFFECTS.length).toBeGreaterThanOrEqual(75);
     expect(EFFECTS[0].id).toBe('original');
     expect(EFFECTS[0].name).toBe('أصلي');
 
-    const requiredNames = [
-      'صدى الميكروفون',
-      'قاعة الموسيقى',
-      'ثرثار',
-      'كنيسة',
-      'المنزل الكبير',
-      'صوت أنثوي عميق وواضح',
-      'تحت الماء',
-      'روبوت',
-      'ميكروفون استوديو',
-      'صوت واضح',
-      'هاتف',
-      'راديو',
-      'فينيل',
-      'غيتار كهربائي',
-      'كورس',
-      'فلانجر',
-      'ترمولو',
+    const requiredIds = [
+      'vocal-enhancer',
+      'voice-clarity',
+      'deep-voice',
+      'treble-boost',
+      'warm-voice',
+      'vocal-presence',
+      'noise-reduction-fx',
+      'studio-reverb',
+      'cathedral-reverb',
+      'mountain-echo',
+      'deep-echo',
+      'ping-pong-echo',
+      'plate-reverb',
+      'room-reverb',
+      'arena-reverb',
+      'long-echo',
+      'short-echo',
+      'cinematic-reverb',
+      'zamel-studio',
+      'yemen-zamel-echo',
+      'mountain-zamel',
+      'epic-zamel',
+      'powerful-vocals',
+      'traditional-chant',
+      'group-chorus',
+      'wide-chorus',
+      'cinematic-vocal',
+      'concert-vocal',
+      'stereo-enhancer',
+      'surround-effect',
+      'music-bass',
+      'music-clarity',
+      'deep-music',
+      'cinematic-music',
+      'vintage-music',
+      'slow-motion-audio',
+      'pitch-shift-fx',
+      'vocal-separation',
+      'instrumental-enhance',
     ];
-    for (const name of requiredNames) {
-      expect(EFFECTS.some((e) => e.name === name), `Missing filter ${name}`).toBe(true);
+    for (const id of requiredIds) {
+      expect(EFFECTS.some((e) => e.id === id), `Missing filter ${id}`).toBe(true);
     }
+
+    const echoDef = findEffectById('ping-pong-echo')!;
+    expect(echoDef.params.map((p) => p.key)).toEqual([
+      'echoPower',
+      'echoDelay',
+      'reverbTime',
+      'roomSize',
+      'repeatLevel',
+      'mix',
+    ]);
   });
 
   it('provides all 7 stackable tools', () => {
@@ -49,7 +81,7 @@ describe('shared/effects catalog & Zod validation', () => {
     ]);
   });
 
-  it('has unique IDs across EFFECTS and TOOLS and passes StudioJobPayloadSchema with defaults', () => {
+  it('has unique IDs across EFFECTS and TOOLS and passes StudioJobPayloadSchema with defaults, m4a, and secondaryFilterId', () => {
     const all = [...EFFECTS, ...TOOLS];
     const ids = new Set(all.map((a) => a.id));
     expect(ids.size).toBe(all.length);
@@ -69,6 +101,20 @@ describe('shared/effects catalog & Zod validation', () => {
       expect(parsed.success, `Effect "${eff.id}" failed payload validation`).toBe(true);
     }
 
+    const layered = StudioJobPayloadSchema.safeParse({
+      format: 'm4a',
+      mp3Bitrate: 192,
+      trim: { start: 0, end: 25 },
+      fadeIn: 0,
+      fadeOut: 0,
+      activeFilterId: 'zamel-studio',
+      filterParams: getDefaultParamsFor(findEffectById('zamel-studio')!),
+      secondaryFilterId: 'mountain-echo',
+      secondaryFilterParams: getDefaultParamsFor(findEffectById('mountain-echo')!),
+      activeTools: [],
+    });
+    expect(layered.success).toBe(true);
+
     for (const tool of TOOLS) {
       const defaults = getDefaultParamsFor(tool);
       const parsed = StudioJobPayloadSchema.safeParse({
@@ -85,7 +131,7 @@ describe('shared/effects catalog & Zod validation', () => {
     }
   });
 
-  it('rejects unknown filter IDs, unknown tool IDs, out-of-range params, and invalid trim', () => {
+  it('rejects unknown filter IDs, unknown secondaryFilterId, out-of-range params, and invalid trim', () => {
     expect(
       StudioJobPayloadSchema.safeParse({
         format: 'mp3',
@@ -95,6 +141,20 @@ describe('shared/effects catalog & Zod validation', () => {
         fadeOut: 0,
         activeFilterId: 'nonexistent-filter',
         filterParams: {},
+        activeTools: [],
+      }).success
+    ).toBe(false);
+
+    expect(
+      StudioJobPayloadSchema.safeParse({
+        format: 'm4a',
+        mp3Bitrate: 192,
+        trim: { start: 0, end: 10 },
+        fadeIn: 0,
+        fadeOut: 0,
+        activeFilterId: 'zamel-studio',
+        filterParams: {},
+        secondaryFilterId: 'unknown-second-layer',
         activeTools: [],
       }).success
     ).toBe(false);

@@ -255,9 +255,11 @@ export function createApiRouter(): express.Router {
     const contentType =
       job.outputFormat === 'mp3'
         ? 'audio/mpeg'
-        : job.outputFormat === 'wav'
-          ? 'audio/wav'
-          : 'video/mp4';
+        : job.outputFormat === 'm4a'
+          ? 'audio/mp4'
+          : job.outputFormat === 'wav'
+            ? 'audio/wav'
+            : 'video/mp4';
 
     const isPreview = req.query.preview === '1';
     const encodedName = encodeURIComponent(job.downloadName);
